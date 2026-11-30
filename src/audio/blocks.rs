@@ -126,18 +126,22 @@ impl Agc {
     }
 }
 
-/// Impulse noise blanker for audio. Silences short bursts far above the
-/// running level (ignition, electric fences, static crashes) and leaves
-/// anything that lasts longer alone, so loud speech is never chopped.
+/// Impulse noise blanker for audio. Silences isolated short bursts far above
+/// the running level (electric fences, static crashes, switching clicks) and
+/// leaves everything else alone.
 ///
-/// It looks a few milliseconds ahead: a burst is only blanked once it has
-/// ended within `MAX_PULSE`, and the gap gets short raised-cosine edges so
-/// blanking itself doesn't click. Works on what the rig's filters let
-/// through, which smear a click over about a millisecond, so it is less
-/// sharp than a blanker on raw I/Q.
+/// Two things keep it off speech. A burst longer than `MAX_PULSE` is signal,
+/// not a click. And a voice is a train of glottal pulses 3-12 ms apart, each
+/// of which can stand well above the average, especially as a word starts
+/// after a pause; so a burst is only blanked if nothing else crosses the
+/// threshold within `ISOLATION` before or after it. That needs a look-ahead,
+/// which is the blanker's delay. The gap gets short raised-cosine edges so
+/// blanking itself doesn't click. It works on what the rig's filters let
+/// through, which smear a click over about a millisecond, so it is less sharp
+/// than a blanker on raw I/Q (and not much use on rapid ignition noise).
 pub struct NoiseBlanker {
     threshold: f32,
-    /// Running average of |x| outside bursts.
+    /// Running average of |x|.
     avg: f32,
     avg_coef: f32,
     /// Peak-hold envelope, so a tone's zero crossings don't split it into
@@ -145,15 +149,20 @@ pub struct NoiseBlanker {
     env: f32,
     hold_left: usize,
     hold: usize,
-    /// Samples the envelope has been over the threshold.
-    run: usize,
-    max_pulse: usize,
-    guard: usize,
-    /// Samples still to blank after a burst ended.
-    tail_left: usize,
+    /// Samples in, so far.
+    t: u64,
+    /// Start of the current run over the threshold, if in one.
+    run_start: Option<u64>,
+    /// End of the last run over the threshold (exclusive).
+    last_end: Option<u64>,
+    /// A short burst waiting to see whether anything follows it:
+    /// (start, end, isolated before).
+    candidate: Option<(u64, u64)>,
+    max_pulse: u64,
+    isolation: u64,
+    guard: u64,
     warm_left: usize,
     ring: Vec<(f32, bool)>,
-    pos: usize,
     slew: usize,
     /// Samples since the last blanked one went out, while under `slew`.
     recent_blank: Option<usize>,
@@ -162,7 +171,7 @@ pub struct NoiseBlanker {
 impl NoiseBlanker {
     pub fn new(fs: f32, threshold: f32) -> Self {
         let ms = |v: f32| ((v * fs / 1000.0) as usize).max(1);
-        let (max_pulse, guard, slew) = (ms(6.0), ms(0.5), ms(0.5));
+        let (max_pulse, isolation, guard, slew) = (ms(6.0), ms(13.0), ms(0.5), ms(0.5));
         NoiseBlanker {
             threshold: threshold.max(2.0),
             avg: 0.0,
@@ -170,13 +179,16 @@ impl NoiseBlanker {
             env: 0.0,
             hold_left: 0,
             hold: ms(2.0),
-            run: 0,
-            max_pulse,
-            guard,
-            tail_left: 0,
+            t: 0,
+            run_start: None,
+            last_end: None,
+            candidate: None,
+            max_pulse: max_pulse as u64,
+            isolation: isolation as u64,
+            guard: guard as u64,
             warm_left: ms(50.0),
-            ring: vec![(0.0, false); max_pulse + 2 * guard + slew + 2],
-            pos: 0,
+            // The oldest sample a decision can reach, plus the edge ramp.
+            ring: vec![(0.0, false); isolation + max_pulse + 2 * guard + slew + 2],
             slew,
             recent_blank: None,
         }
@@ -185,6 +197,15 @@ impl NoiseBlanker {
     /// Delay through the blanker, samples.
     pub fn latency(&self) -> usize {
         self.ring.len()
+    }
+
+    fn blank(&mut self, from: u64, to: u64) {
+        let n = self.ring.len() as u64;
+        // Only what is still in the ring (always all of it, by its size).
+        let oldest = (self.t + 1).saturating_sub(n);
+        for a in from.max(oldest)..to.min(self.t + 1) {
+            self.ring[(a % n) as usize].1 = true;
+        }
     }
 
     pub fn process(&mut self, samples: &mut [f32]) {
@@ -202,46 +223,52 @@ impl NoiseBlanker {
             }
 
             let over = self.warm_left == 0 && self.env > self.threshold * self.avg;
-            let mut blank_new = false;
-            if over {
-                self.run += 1;
-                if self.run > self.max_pulse {
-                    // Too long for a click: it's signal. Let the average
-                    // catch up with it.
-                    self.avg = self.avg_coef * self.avg + (1.0 - self.avg_coef) * mag;
-                }
-            } else {
-                if self.run > 0 && self.run <= self.max_pulse {
-                    // A short burst just ended: blank it, plus a guard on
-                    // each side.
-                    for k in 1..=(self.run + self.guard).min(n - 1) {
-                        self.ring[(self.pos + n - k) % n].1 = true;
-                    }
-                    self.tail_left = self.guard;
-                }
-                self.run = 0;
-                self.warm_left = self.warm_left.saturating_sub(1);
-                self.avg = self.avg_coef * self.avg + (1.0 - self.avg_coef) * mag;
-            }
-            if self.tail_left > 0 {
-                self.tail_left -= 1;
-                blank_new = true;
-            }
+            // The running level follows everything, speech included;
+            // clamped so one click barely moves it.
+            let m = if self.warm_left > 0 { mag } else { mag.min(self.threshold * self.avg) };
+            self.avg = self.avg_coef * self.avg + (1.0 - self.avg_coef) * m;
+            self.warm_left = self.warm_left.saturating_sub(1);
 
-            // Oldest sample out, newest in.
-            let (out, blanked) = self.ring[self.pos];
-            self.ring[self.pos] = (x, blank_new);
-            self.pos = (self.pos + 1) % n;
+            let t = self.t;
+            // This sample goes into the ring first, so decisions can mark it.
+            let pos = (t % n as u64) as usize;
+            let (out, blanked) = self.ring[pos];
+            self.ring[pos] = (x, false);
+
+            match (over, self.run_start) {
+                (true, None) => {
+                    // Something new crossed the threshold: a waiting burst
+                    // wasn't isolated after all.
+                    self.candidate = None;
+                    self.run_start = Some(t);
+                }
+                (false, Some(start)) => {
+                    let isolated_before = self.last_end.is_none_or(|e| start - e >= self.isolation);
+                    if t - start <= self.max_pulse && isolated_before {
+                        self.candidate = Some((start, t));
+                    }
+                    self.run_start = None;
+                    self.last_end = Some(t);
+                }
+                _ => {}
+            }
+            if let Some((start, end)) = self.candidate
+                && t >= end + self.isolation
+            {
+                self.blank(start.saturating_sub(self.guard), end + self.guard);
+                self.candidate = None;
+            }
+            self.t += 1;
+
+            // Oldest sample out, with raised-cosine edges around any gap.
             *s = if blanked {
                 0.0
             } else {
-                // Raised-cosine edges: scale by the distance to the nearest
-                // blanked sample within `slew`, behind or ahead.
                 let mut d = self.slew;
-                for k in 0..self.slew {
+                for k in 1..=self.slew {
                     // Ahead: the samples that come out next.
-                    if self.ring[(self.pos + k) % n].1 {
-                        d = d.min(k + 1);
+                    if self.ring[(pos + k) % n].1 {
+                        d = d.min(k);
                         break;
                     }
                 }
@@ -249,8 +276,8 @@ impl NoiseBlanker {
                     d = d.min(k);
                 }
                 if d < self.slew {
-                    let t = d as f32 / self.slew as f32;
-                    out * (0.5 - 0.5 * (std::f32::consts::PI * t).cos())
+                    let tt = d as f32 / self.slew as f32;
+                    out * (0.5 - 0.5 * (std::f32::consts::PI * tt).cos())
                 } else {
                     out
                 }

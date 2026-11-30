@@ -16,7 +16,7 @@ the DSP library of the Thetis SDR program.
   later version
 - Source: https://github.com/ramdor/Thetis (`Project Files/Source/wdsp`)
 
-`tools/nr2-reference/` checks the NR2 port against the original code.
+`tools/wdsp-reference/` checks the ports against the original code.
 
 ## libspecbleach (NR4)
 
