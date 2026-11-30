@@ -4,9 +4,27 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
-## [Unreleased]
+## [0.2.1] - 2026-11-30
+
+### Fixed
+
+- NR2 sounded distorted, with a low warble after each sentence. WDSP's NR2
+  only works on blocks of 256, 512 or 1024 samples, as Thetis always gives
+  it; Seventy3 gave it 480, which made it drop and repeat bits of the audio
+  every 20 ms or so. It now runs on 256-sample blocks (about 85 ms delay).
+- NR2 now tracks the noise with its MMSE estimator by default. The TS-480's
+  audio has been through the rig's AGC, so the noise dips while someone
+  talks and comes back after; Thetis's default estimator (made for audio
+  before any AGC) lagged that and let the noise through in pauses.
+- Seventy3's own AGC is now off by default: on top of the rig's AGC it
+  raised the noise in every pause. Both changes apply once to saved
+  settings; you can turn either back on in Settings → Audio.
 
 ### Added
+
+- While the per-mode display offsets haven't been measured, the status bar
+  says so in SSB and CW and opens Calibrate with one click. (Until they are,
+  LSB stations can appear beside the passband instead of in it.)
 
 - Licence notices for all the Rust crates Seventy3 is built from
   (`THIRD_PARTY_CRATES.txt`, also shown in Settings → About), generated from

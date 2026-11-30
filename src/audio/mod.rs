@@ -9,6 +9,8 @@ pub mod lms;
 pub mod nr3;
 pub mod nr4;
 #[cfg(test)]
+mod rig_agc_sim;
+#[cfg(test)]
 pub mod test_signals;
 
 pub use chain::{DspSettings, Nr2Settings, NrMode};

@@ -24,6 +24,12 @@ NR2_REFERENCE=$PWD/tools/nr2-reference/harness cargo test --release --lib emnr -
 definitions `emnr.c` needs, and `strip_port.py` drops the Thetis channel
 API functions (marked `PORT`), which need the rest of WDSP.
 
+The harness runs WDSP on 256-sample blocks, as the port's core does. WDSP's
+NR2 needs a power-of-two block size that divides its 1024-sample frame step
+(Thetis's DSP buffer sizes always are); with other sizes its output buffer
+drops and repeats pieces of audio. The port puts a small buffer in front so
+callers can use any block size.
+
 Last run (WDSP `master`, November 2026): gain methods 0 and 1 match
 bit for bit; gain method 2 matches to about 147 dB (the port stores the
 Gamma tables as f32).

@@ -605,7 +605,7 @@ story += [
         f"{ui('NR2')} (spectral, WDSP's EMNR) is the usual choice for SSB. {ui('NR3')} (RNNoise, a "
         f"neural network trained on speech) is strongest on noisy SSB. {ui('NR4')} (libspecbleach) lets you "
         f"set how many dB to take off. {ui('Settings' + SEP + 'Audio')} has each mode's settings, the audio "
-        "filter, the noise-blanker threshold and AGC. NR2 and NR4 add about 65 ms of delay."
+        "filter, the noise-blanker threshold and AGC. NR2 adds about 85 ms of delay and NR4 about 65 ms. Settings > Audio also has an AGC, off by default: the radio's own AGC already keeps the level steady."
     )]),
     KeepTogether([P("Updates", h3), P(
         f"Seventy3 looks for a new version when it starts and once a day. When there is one, a bar at the top "
@@ -631,7 +631,8 @@ story += [
             ["Spot labels don't line up with signals", "Calibrate (step 6)."],
             [ui("ADC overload"), "Lower the RF gain, or add an attenuator at the IF tap. Above about "
              "20 dB this is normal with a strong IF tap."],
-            ["LSB or CW signals sit beside the passband", "Calibrate all modes (step 6)."],
+            ["LSB or CW signals sit beside the passband", "Calibrate all modes (step 6). Until you do, the bottom "
+             "bar shows a reminder you can click."],
             [ui("No USB sound card found"), f"Plug in the DigiRig, or choose the input in "
              f"{ui('Settings' + SEP + 'Audio')}."],
             [ui("No speakers found apart from the USB sound card"), f"Choose the output in "

@@ -530,8 +530,8 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
                 });
                 ui.end_row();
                 let npe = |m: u8| match m {
-                    0 => "Optimal smoothing (default)",
-                    1 => "MMSE",
+                    0 => "Minimum statistics (Thetis default)",
+                    1 => "MMSE (default: follows the rig's AGC)",
                     _ => "Minima controlled",
                 };
                 ui.label("NR2 noise estimate");
@@ -573,7 +573,9 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         }
 
         ui.label("AGC");
-        ui.checkbox(&mut d.agc, "Keep the volume steady");
+        ui.checkbox(&mut d.agc, "Keep the volume steady").on_hover_text(
+            "Usually off: the rig's own AGC already levels the audio, and a second one raises the noise in every pause",
+        );
         ui.end_row();
     });
     hint(
