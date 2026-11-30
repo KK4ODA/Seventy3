@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, CornerRadius, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 
+use crate::audio::{AudioEngine, AudioSettings, NrMode};
 use crate::bands::{BANDS, Band, band_for};
 use crate::calibrate;
 use crate::config::{BandMemory, Palette, Settings};
@@ -96,6 +97,7 @@ pub struct App {
     rig: RigHandle,
     sdr: SdrHandle,
     spots: SpotFeed,
+    audio: AudioEngine,
     notify: Notify,
 
     waterfall: Waterfall,
@@ -194,6 +196,15 @@ fn build_spots(s: &Settings, notify: &Notify) -> SpotFeed {
 }
 
 /// The value at fraction `q` of the sorted values (q = 0.2: 20th percentile).
+/// Audio settings to run with: none while taking a screenshot.
+fn audio_settings(s: &Settings, launch: &LaunchOptions) -> AudioSettings {
+    let mut a = s.audio.clone();
+    if launch.screenshot.is_some() {
+        a.enabled = false;
+    }
+    a
+}
+
 fn percentile(values: &[f32], q: f32) -> f32 {
     let mut v: Vec<f32> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.is_empty() {
@@ -240,6 +251,7 @@ impl App {
         let rig = build_rig(&settings, sim.as_ref(), &notify);
         let sdr = build_sdr(&settings, sim.as_ref(), &notify);
         let spots = build_spots(&settings, &notify);
+        let audio = AudioEngine::start(audio_settings(&settings, &launch));
         let exe = std::env::current_exe().ok();
         if let Some(exe) = &exe {
             update::clean_up_after_update(exe.clone());
@@ -259,6 +271,7 @@ impl App {
             rig,
             sdr,
             spots,
+            audio,
             notify,
             waterfall: Waterfall::default(),
             trace: Trace::default(),
@@ -335,6 +348,9 @@ impl App {
         }
         if demo_changed || s.pota.refresh_secs != self.built.pota.refresh_secs {
             self.spots = build_spots(s, &self.notify);
+        }
+        if s.audio != self.built.audio {
+            self.audio.set_settings(&audio_settings(s, &self.launch));
         }
         // Everything except a still-pending CAT change is now applied.
         let (serial, poll_ms, tx_timeout_secs) =
@@ -772,6 +788,8 @@ impl App {
     }
 
     fn tool_bar(&mut self, ui: &mut Ui) {
+        // Narrow windows drop the least-used controls instead of overlapping.
+        let width = ui.available_width();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let cfg = self.settings.sdr.chain_config(self.settings.sdr.tuner_hz());
@@ -791,7 +809,9 @@ impl App {
             {
                 self.zoom(1);
             }
-            ui.label(RichText::new(format!("{:.0} Hz/bin", cfg.bin_hz())).small().color(theme::TEXT_DIM));
+            if width > 1250.0 {
+                ui.label(RichText::new(format!("{:.0} Hz/bin", cfg.bin_hz())).small().color(theme::TEXT_DIM));
+            }
             ui.separator();
 
             let d = &mut self.settings.display;
@@ -828,6 +848,9 @@ impl App {
                 };
             }
 
+            ui.separator();
+            self.audio_controls(ui, width);
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Settings").clicked() {
                     self.settings_ui.open = !self.settings_ui.open;
@@ -837,6 +860,33 @@ impl App {
                     ui.label(RichText::new(" DEMO ").strong().color(theme::BG).background_color(theme::WARN));
                 }
             });
+        });
+    }
+
+    /// Speaker on/off, volume and the everyday DSP switches.
+    fn audio_controls(&mut self, ui: &mut Ui, width: f32) {
+        let a = &mut self.settings.audio;
+        ui.toggle_value(&mut a.enabled, "Audio")
+            .on_hover_text("Play the rig's audio (from the DigiRig's USB sound card) through the speakers");
+        ui.add_enabled_ui(a.enabled, |ui| {
+            if width > 1150.0 {
+                ui.spacing_mut().slider_width = 70.0;
+                ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume");
+            }
+            egui::ComboBox::from_id_salt("tb_nr")
+                .selected_text(a.dsp.nr.label())
+                .width(64.0)
+                .show_ui(ui, |ui| {
+                    for m in NrMode::ALL {
+                        ui.selectable_value(&mut a.dsp.nr, m, m.label()).on_hover_text(m.describe());
+                    }
+                })
+                .response
+                .on_hover_text("Noise reduction (settings in Settings > Audio)");
+            if width > 1060.0 {
+                ui.toggle_value(&mut a.dsp.anf, "ANF").on_hover_text("Auto notch: removes steady tones and carriers");
+                ui.toggle_value(&mut a.dsp.nb, "NB").on_hover_text("Noise blanker: removes clicks and pops");
+            }
         });
     }
 
@@ -882,6 +932,23 @@ impl App {
             vfo::status_dot(ui, color, RichText::new(text).small());
             if sdr.overload && !self.sdr_on_air && Instant::now() >= self.overload_quiet_until {
                 ui.label(RichText::new("ADC overload: lower the RF gain").small().strong().color(theme::TX));
+            }
+            if self.settings.audio.enabled {
+                ui.separator();
+                let a = self.audio.status();
+                if a.running {
+                    vfo::status_dot(ui, theme::OK, RichText::new(format!("Audio · {:.0} ms", a.latency_ms)).small())
+                        .on_hover_text(format!(
+                            "{} → {}\nDSP load {:.1} %, {} dropouts",
+                            a.input, a.output, a.dsp_load, a.underruns
+                        ));
+                } else {
+                    let (color, text) = match &a.error {
+                        Some(e) => (theme::TX, e.clone()),
+                        None => (theme::WARN, "Starting audio…".to_owned()),
+                    };
+                    vfo::status_dot(ui, color, RichText::new(text).small());
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(theme::TEXT_FAINT));
@@ -1308,6 +1375,7 @@ impl eframe::App for App {
                 self.overload_quiet_until = Instant::now() + Duration::from_millis(1500);
             }
         }
+        self.audio.set_muted(on_air && self.settings.audio.mute_on_tx);
         self.take_frames(&ctx, &rig);
         self.keys(&ctx, &rig);
         self.remember_band(&rig);
@@ -1400,7 +1468,15 @@ impl eframe::App for App {
             check_now: false,
             install: false,
         };
-        settings::show(&ctx, &mut self.settings_ui, &mut self.settings, &sdr_status.gains_tenths_db, &mut updates_view);
+        let audio_status = self.audio.status();
+        settings::show(
+            &ctx,
+            &mut self.settings_ui,
+            &mut self.settings,
+            &sdr_status.gains_tenths_db,
+            &audio_status,
+            &mut updates_view,
+        );
         let (check_now, install) = (updates_view.check_now, updates_view.install);
         if check_now {
             self.update_dismissed = false;

@@ -4,21 +4,23 @@ A panadapter, waterfall and CAT controller for the **Kenwood TS-480**, built
 for working POTA. An RTL-SDR tapped onto the rig's **73.095 MHz first IF**
 shows the band around the dial; the rig's COM port does the tuning, mode
 changes and PTT. The TS-480 still does all the receiving and transmitting.
-Seventy3 shows you the band and steers the radio.
+Seventy3 shows you the band, steers the radio, and (with a DigiRig) plays
+the rig's audio through the computer with Thetis-style noise reduction.
 
 ![Seventy3 in demo mode, 120 kHz of 20 m with POTA spots](docs/screenshot.png)
 
 *Demo mode: simulated rig and band, so you can try it without hardware.*
 
 **New to Seventy3?** The [Quick Start Guide](docs/Seventy3-Quick-Start.pdf)
-(PDF, 5 pages) walks through setup step by step, with an everyday-use
+(PDF, 6 pages) walks through setup step by step, with an everyday-use
 reference and troubleshooting. It's ready to print or share, and it's also
 attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
 
 ## What it does
 
 - **Panadapter and waterfall centred on the dial.** Zoom from about 1.6 MHz
-  down to 30 kHz (18 Hz resolution) by decimating the IF in software.
+  down to 7.5 kHz (under 5 Hz resolution) by decimating the IF in software.
+  The waterfall shows about 10 seconds of history at its fastest.
 - **The waterfall stays aligned to RF as you tune.** Each line remembers the
   frequency it was captured at, so signals don't jump sideways when you QSY.
 - **Click to tune.** For SSB a click puts the clicked signal in the middle of
@@ -30,8 +32,21 @@ attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
   transmit timeout (3 minutes by default) unkeys a stuck PTT, and quitting or
   crashing sends `RX;` before the port closes. While transmitting, the
   waterfall pauses so your own signal on the IF tap doesn't smear the history.
-- **Calibration** for the RTL-SDR's crystal error and the rig's offsets: tune
-  to a known carrier (WWV, CHU) and click it.
+- **Receive audio with noise reduction.** The rig's audio comes in through a
+  DigiRig (or any USB sound card) and plays through the speakers, through a
+  Thetis-style chain: noise blanker, audio filter, auto-notch, AGC and four
+  noise reducers: **NR1** (WDSP's LMS), **NR2** (WDSP's EMNR spectral NR,
+  checked sample for sample against the original), **NR3** (RNNoise) and
+  **NR4** (libspecbleach). Muted while you transmit.
+- **Tune button** for an external antenna tuner: drops to 20 W (adjustable)
+  in AM, sends a carrier for up to 10 s, then restores your power and mode.
+- **Calibration** for the RTL-SDR's crystal error and the rig's offsets.
+  *Calibrate all modes* steps the rig through AM, USB, LSB, CW, FM and FSK on
+  a known carrier (WWV, CHU) and corrects each mode's offset, so LSB and CW
+  signals line up with the passband. Fine adjustment by click, arrow keys or
+  ±1/10/100 Hz buttons.
+- **Transmit-safe receiver.** The RTL-SDR's gain drops to minimum while
+  transmitting or tuning, so your own signal on the IF tap doesn't overload it.
 - **Band memory**, DSP filter passband overlay, auto-levelling colour scale,
   four colour palettes, peak hold.
 - **Signed automatic updates.** Seventy3 checks for a new version daily and
@@ -39,15 +54,17 @@ attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
 
 ## Status
 
-Version 0.1.0, the first release. Everything above works against the
-built-in TS-480 simulator and synthetic IF, and is covered by automated
-tests. **It has not yet been tested on a real TS-480 and RTL-SDR.** Expect to
-check the items in [First run on real hardware](#first-run-on-real-hardware).
+Version 0.2.0. Version 0.1 has been used on a real TS-480 with an RTL-SDR on
+the IF tap; this release adds what that showed was missing. Everything works
+against the built-in TS-480 simulator and synthetic IF and is covered by
+automated tests. The audio path has been run end to end on simulated sound
+cards, **but not yet with a DigiRig on Windows**.
 
 ## Hardware
 
 ```
  TS-480 first IF (73.095 MHz) ──▶ RTL-SDR ──USB──▶ laptop ◀──USB-serial── TS-480 COM port
+ TS-480 data port (audio) ──▶ DigiRig ──USB──▶ laptop ──▶ speakers   (optional)
 ```
 
 - **IF tap.** Take the tap through a DC-blocking capacitor and enough
@@ -59,7 +76,12 @@ check the items in [First run on real hardware](#first-run-on-real-hardware).
   adapter. Set the rig's COM speed in menu 56 and pick the same baud rate in
   Seventy3.
 - **RTL-SDR.** Any R820T/R828D dongle. A TCXO model (1 ppm) needs less
-  recalibration as it warms up.
+  recalibration as it warms up. With a strong IF tap, overload from about
+  20 dB of gain is normal.
+- **Audio (optional).** A DigiRig or similar USB sound-card interface on the
+  rig's data port. Seventy3 picks the USB sound card for input automatically,
+  never the laptop's own microphone, and never sends audio back to the USB
+  card unless you choose it, so it can't trigger VOX.
 
 ### Windows setup
 
@@ -86,10 +108,13 @@ check the items in [First run on real hardware](#first-run-on-real-hardware).
 2. **Waterfall direction.** Tune the rig up a few kHz. Signals should move
    left across the panadapter. If they move right, untick *IF is mirrored* in
    Settings → IF receiver.
-3. **Calibrate.** Tune to WWV/CHU (or any carrier on a known frequency) in
-   AM, click **Calibrate**, zoom in, and click the centre of the carrier.
+3. **Calibrate.** Tune to WWV/CHU (or any carrier on a known frequency),
+   click **Calibrate**, enter the carrier's frequency, and click
+   **Calibrate all modes**.
 4. **Gain.** Raise the RF gain until the noise floor lifts off the bottom of
    the spectrum, then back off if *ADC overload* appears.
+5. **Audio.** Click **Audio** in the toolbar. Settings → Audio shows the
+   devices in use and the input level; aim for peaks of −20 to −10 dBFS.
 
 ## Updates
 
@@ -115,7 +140,8 @@ from this project's release workflow. The previous version is kept as
 | Scroll over a frequency digit | Change that digit |
 | Double-click the frequency | Type a frequency (`14.285`, `14285`, `14285000`) |
 | Hold Space | Transmit (can be turned off) |
-| Esc | Stop transmitting, always |
+| Esc | Stop transmitting or tuning, always |
+| `←` / `→` with Calibrate open | Nudge the display 10 Hz (Shift 100, Ctrl 1) |
 
 ## How it works
 
@@ -132,6 +158,13 @@ for zoom, and a Blackman-Harris windowed FFT with 50 % overlap. The output is
 spectrum frames whose axis is simply "Hz from the dial"
 (`src/dsp/spectrum.rs`).
 
+Receive audio (`src/audio/`) runs on its own thread: the input sound card's
+samples are resampled to 48 kHz and processed in 10 ms blocks (noise
+blanker → band-pass → auto-notch → NR → AGC), then resampled to the output
+card's rate. A slow control loop trims that resampler so the two cards'
+clocks can't drift the delay or starve the output. NR2 is a port of WDSP's
+`emnr.c`; `tools/nr2-reference/` builds the original C and compares the two.
+
 The rig thread (`src/rig/`) polls `IF;` ten times a second, coalesces rapid
 tuning commands, and owns the transmit safety rules. The demo uses the same
 code paths with a simulated TS-480 (`src/rig/sim.rs`) and a synthetic IF made
@@ -139,7 +172,8 @@ of voice, CW, FT8 and carrier signals (`src/sdr/synth.rs`).
 
 ## Building
 
-Requires Rust 1.88 or newer.
+Requires Rust 1.88 or newer and a C compiler (for libspecbleach). On Linux,
+install the ALSA headers (`libasound2-dev`).
 
 ```bash
 cargo run --release -- --demo
@@ -159,7 +193,9 @@ with `seventy3.exe --opengl`.
 Seventy3 is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
-version. See [LICENSE](LICENSE). It comes with no warranty.
+version. See [LICENSE](LICENSE). It comes with no warranty. The noise
+reduction includes code from WDSP, libspecbleach, PFFFT and RNNoise; see
+[THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Roadmap
 

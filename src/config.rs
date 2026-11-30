@@ -173,6 +173,7 @@ pub struct Settings {
     pub spots_panel: bool,
     pub updates: UpdateSettings,
     pub tune: TuneSettings,
+    pub audio: crate::audio::AudioSettings,
 }
 
 impl Default for Settings {
@@ -192,6 +193,7 @@ impl Default for Settings {
             spots_panel: true,
             updates: UpdateSettings::default(),
             tune: TuneSettings::default(),
+            audio: crate::audio::AudioSettings::default(),
         }
     }
 }

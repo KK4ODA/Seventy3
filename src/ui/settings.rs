@@ -3,6 +3,7 @@
 use egui::{RichText, Ui};
 
 use super::theme;
+use crate::audio::{AudioStatus, DeviceList, NrMode};
 use crate::config::{Palette, Settings};
 use crate::dsp::ifmap::TS480_FIRST_IF_HZ;
 use crate::rig::protocol::Mode;
@@ -17,6 +18,7 @@ pub enum Tab {
     Receiver,
     Display,
     Tuning,
+    Audio,
     About,
 }
 
@@ -25,6 +27,28 @@ pub struct SettingsUi {
     pub open: bool,
     pub tab: Tab,
     ports: Option<Vec<PortInfo>>,
+    devices: Option<DeviceList>,
+    devices_rx: Option<std::sync::mpsc::Receiver<DeviceList>>,
+}
+
+impl SettingsUi {
+    /// Lists the sound cards in the background (slow on some systems).
+    fn refresh_devices(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::audio::engine::list_devices());
+        });
+        self.devices_rx = Some(rx);
+    }
+
+    fn poll_devices(&mut self) {
+        if let Some(rx) = &self.devices_rx
+            && let Ok(list) = rx.try_recv()
+        {
+            self.devices = Some(list);
+            self.devices_rx = None;
+        }
+    }
 }
 
 /// What the About tab shows about updates, and what the user asked for.
@@ -42,6 +66,7 @@ pub fn show(
     ui_state: &mut SettingsUi,
     settings: &mut Settings,
     gains: &[i32],
+    audio: &AudioStatus,
     updates: &mut UpdatesView<'_>,
 ) {
     let mut open = ui_state.open;
@@ -54,6 +79,7 @@ pub fn show(
                     (Tab::Receiver, "IF receiver"),
                     (Tab::Display, "Display"),
                     (Tab::Tuning, "Tuning"),
+                    (Tab::Audio, "Audio"),
                     (Tab::About, "About"),
                 ] {
                     ui.selectable_value(&mut ui_state.tab, tab, name);
@@ -65,6 +91,7 @@ pub fn show(
                 Tab::Receiver => receiver_tab(ui, settings, gains),
                 Tab::Display => display_tab(ui, settings),
                 Tab::Tuning => tuning_tab(ui, settings),
+                Tab::Audio => audio_tab(ui, ui_state, settings, audio),
                 Tab::About => about_tab(ui, settings, updates),
             }
         },
@@ -366,6 +393,197 @@ fn tuning_tab(ui: &mut Ui, s: &mut Settings) {
     hint(ui, "Shift + wheel tunes in 10× steps; Ctrl + wheel zooms. Drag the panadapter to slide the band.");
 }
 
+fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioStatus) {
+    if st.devices.is_none() && st.devices_rx.is_none() {
+        st.refresh_devices();
+    }
+    st.poll_devices();
+    // Keep the meters moving.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+
+    let a = &mut s.audio;
+    ui.checkbox(&mut a.enabled, "Play the rig's audio through the speakers");
+    hint(ui, "The TS-480's receive audio comes in through the DigiRig's USB sound card.");
+    ui.add_space(6.0);
+
+    let device_combo = |ui: &mut Ui, id: &str, value: &mut String, auto: &str, names: &[String]| {
+        let shown = if value.is_empty() { auto.to_owned() } else { value.clone() };
+        egui::ComboBox::from_id_salt(id).selected_text(shown).width(260.0).show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), auto);
+            for n in names {
+                ui.selectable_value(value, n.clone(), n);
+            }
+        });
+    };
+    let (inputs, outputs): (Vec<String>, Vec<String>) = match &st.devices {
+        Some(d) => {
+            (d.inputs.iter().map(|x| x.name.clone()).collect(), d.outputs.iter().map(|x| x.name.clone()).collect())
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut refresh = false;
+    egui::Grid::new("audio_dev").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("Rig audio in");
+        ui.horizontal(|ui| {
+            device_combo(ui, "audio_in", &mut a.input_device, "Automatic (USB sound card)", &inputs);
+            refresh = ui.button("⟳").on_hover_text("Look for sound cards again").clicked();
+        });
+        ui.end_row();
+        ui.label("Speakers");
+        device_combo(ui, "audio_out", &mut a.output_device, "Automatic (system default)", &outputs);
+        ui.end_row();
+        ui.label("Volume");
+        ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.0).show_value(false));
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut a.mute_on_tx, "Mute while transmitting or tuning");
+        ui.end_row();
+        if a.enabled {
+            ui.label("Status");
+            if status.running {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(format!("{} → {}", status.input, status.output)).small());
+                    let meter = |ui: &mut Ui, db: f32| {
+                        ui.add(
+                            egui::ProgressBar::new(((db + 60.0) / 60.0).clamp(0.0, 1.0))
+                                .desired_width(260.0)
+                                .fill(if db > -3.0 { theme::TX } else { theme::OK })
+                                .text(RichText::new(format!("{db:.0} dBFS")).small()),
+                        )
+                    };
+                    meter(ui, status.input_db).on_hover_text("Input level");
+                    hint(
+                        ui,
+                        &format!(
+                            "Delay {:.0} ms · DSP load {:.1} % · {} dropouts",
+                            status.latency_ms, status.dsp_load, status.underruns
+                        ),
+                    );
+                });
+            } else {
+                let text = status.error.clone().unwrap_or_else(|| "Starting…".into());
+                ui.label(RichText::new(text).small().color(if status.error.is_some() {
+                    theme::TX
+                } else {
+                    theme::WARN
+                }));
+            }
+            ui.end_row();
+        }
+    });
+    if refresh {
+        st.refresh_devices();
+    }
+    hint(
+        ui,
+        "Input level: aim for peaks around −20 to −10 dBFS on strong signals. Set it in Windows: \
+         Sound settings > Recording > the USB sound card > Properties > Levels.",
+    );
+
+    ui.add_space(10.0);
+    ui.label(RichText::new("Receive DSP").strong());
+    ui.add_space(4.0);
+    let d = &mut a.dsp;
+    egui::Grid::new("audio_dsp").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("Audio filter");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut d.filter, "");
+            ui.add_enabled_ui(d.filter, |ui| {
+                ui.add(egui::DragValue::new(&mut d.low_cut_hz).range(50.0..=1000.0).speed(5.0).suffix(" Hz"));
+                ui.label("to");
+                ui.add(egui::DragValue::new(&mut d.high_cut_hz).range(1500.0..=6000.0).speed(10.0).suffix(" Hz"));
+            });
+        });
+        ui.end_row();
+
+        ui.label("Noise blanker");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut d.nb, "");
+            ui.add_enabled(d.nb, egui::Slider::new(&mut d.nb_threshold, 3.0..=30.0).text("threshold"));
+        });
+        ui.end_row();
+
+        ui.label("Auto notch");
+        ui.checkbox(&mut d.anf, "Remove steady tones and carriers");
+        ui.end_row();
+
+        ui.label("Noise reduction");
+        egui::ComboBox::from_id_salt("nr_mode").selected_text(d.nr.describe()).width(320.0).show_ui(ui, |ui| {
+            for m in NrMode::ALL {
+                ui.selectable_value(&mut d.nr, m, m.describe());
+            }
+        });
+        ui.end_row();
+
+        match d.nr {
+            NrMode::Nr2 => {
+                let names = |m: u8| match m {
+                    0 => "Gaussian speech, linear",
+                    1 => "Gaussian speech, log",
+                    _ => "Gamma speech (default)",
+                };
+                ui.label("NR2 gain");
+                egui::ComboBox::from_id_salt("nr2_gain").selected_text(names(d.nr2.gain_method)).show_ui(ui, |ui| {
+                    for m in 0..=2u8 {
+                        ui.selectable_value(&mut d.nr2.gain_method, m, names(m));
+                    }
+                });
+                ui.end_row();
+                let npe = |m: u8| match m {
+                    0 => "Optimal smoothing (default)",
+                    1 => "MMSE",
+                    _ => "Minima controlled",
+                };
+                ui.label("NR2 noise estimate");
+                egui::ComboBox::from_id_salt("nr2_npe").selected_text(npe(d.nr2.npe_method)).show_ui(ui, |ui| {
+                    for m in 0..=2u8 {
+                        ui.selectable_value(&mut d.nr2.npe_method, m, npe(m));
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut d.nr2.ae_filter, "Artifact filter (less \"musical\" noise)");
+                ui.end_row();
+            }
+            NrMode::Nr4 => {
+                ui.label("NR4 reduction");
+                ui.add(egui::Slider::new(&mut d.nr4.reduction_db, 0.0..=40.0).suffix(" dB"));
+                ui.end_row();
+                let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0} %", v * 100.0);
+                ui.label("NR4 smoothing");
+                ui.add(egui::Slider::new(&mut d.nr4.smoothing, 0.0..=1.0).custom_formatter(pct));
+                ui.end_row();
+                ui.label("NR4 whitening");
+                ui.add(egui::Slider::new(&mut d.nr4.whitening, 0.0..=1.0).custom_formatter(pct));
+                ui.end_row();
+                let est = |m: u8| match m {
+                    0 => "SPP-MMSE (default)",
+                    1 => "Brandt",
+                    _ => "Martin minimum statistics",
+                };
+                ui.label("NR4 noise estimate");
+                egui::ComboBox::from_id_salt("nr4_est").selected_text(est(d.nr4.method)).show_ui(ui, |ui| {
+                    for m in 0..=2u8 {
+                        ui.selectable_value(&mut d.nr4.method, m, est(m));
+                    }
+                });
+                ui.end_row();
+            }
+            _ => {}
+        }
+
+        ui.label("AGC");
+        ui.checkbox(&mut d.agc, "Keep the volume steady");
+        ui.end_row();
+    });
+    hint(
+        ui,
+        "NR1: light, for weak CW and SSB. NR2: Thetis's spectral NR, the usual choice for SSB. \
+         NR3: neural-network voice denoiser, strongest on noisy SSB. NR4: adaptive spectral, \
+         adjustable strength.",
+    );
+}
+
 fn about_tab(ui: &mut Ui, s: &mut Settings, u: &mut UpdatesView<'_>) {
     ui.label(RichText::new(format!("Seventy3 {}", env!("CARGO_PKG_VERSION"))).heading());
     ui.label("Panadapter, waterfall and CAT control for the Kenwood TS-480.");
@@ -413,4 +631,16 @@ fn about_tab(ui: &mut Ui, s: &mut Settings, u: &mut UpdatesView<'_>) {
          It comes with no warranty.",
     );
     ui.hyperlink_to("Source code", "https://github.com/KK4ODA/Seventy3");
+    egui::CollapsingHeader::new("Third-party code and licences").show(ui, |ui| {
+        hint(
+            ui,
+            "Noise reduction uses code from WDSP (Thetis), libspecbleach, PFFFT and RNNoise.              Their notices and licences:",
+        );
+        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+            ui.label(RichText::new(THIRD_PARTY).small().monospace());
+        });
+    });
 }
+
+/// The notices for code Seventy3 includes, shipped inside the program.
+const THIRD_PARTY: &str = include_str!("../../THIRD_PARTY.md");

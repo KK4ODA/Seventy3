@@ -3984,7 +3984,7 @@ dependencies = [
 
 [[package]]
 name = "seventy3"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "cc",
@@ -3995,7 +3995,6 @@ dependencies = [
  "egui",
  "egui_extras",
  "getrandom 0.4.3",
- "hound",
  "log",
  "nnnoiseless",
  "png",

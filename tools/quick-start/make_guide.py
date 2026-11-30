@@ -34,6 +34,7 @@ from reportlab.platypus import (
     KeepTogether,
     ListFlowable,
     ListItem,
+    CondPageBreak,
     PageBreak,
     PageTemplate,
     Paragraph,
@@ -53,8 +54,10 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 
 # What to say about this version's testing status. Update for each release.
 STATUS_NOTE = (
-    f"<b>Version {VERSION}</b> is the first release and has been tested with Seventy3's built-in simulated "
-    "radio. If anything on your station doesn't match this guide, please report it (see the last page)."
+    f"<b>Version {VERSION}</b> adds the radio's audio through the computer's speakers, with noise reduction, "
+    "plus a Tune button and calibration for every mode. Version 0.1 has been used on a real TS-480; the new "
+    "audio features have been tested with simulated sound cards but not yet with a DigiRig. If anything on "
+    "your station doesn't match this guide, please report it (see the last page)."
 )
 
 
@@ -284,14 +287,15 @@ story += [
         "Seventy3 gives a Kenwood TS-480 a live band display. An RTL-SDR dongle connected to the "
         "radio's first IF (73.095 MHz) shows the signals around your frequency as a spectrum and "
         "waterfall. Through the radio's COM port, Seventy3 tunes the radio, changes band and mode, "
-        "and keys the transmitter. It also shows Parks on the Air (POTA) activators right on the waterfall.",
+        "and keys the transmitter. It also shows Parks on the Air (POTA) activators right on the waterfall, "
+        "and can play the radio's audio through the computer's speakers with noise reduction.",
         lead,
     ),
     P(STATUS_NOTE, small),
     Spacer(1, 8),
 ]
 img = Image(SCREENSHOT)
-img._restrictSize(CONTENT_W, 3.05 * inch)
+img._restrictSize(CONTENT_W, 2.3 * inch)
 img.hAlign = "LEFT"
 shot = Table([[img]], colWidths=[img.drawWidth])
 shot.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.8, RULE), ("LEFTPADDING", (0, 0), (-1, -1), 0),
@@ -316,6 +320,8 @@ story += [
             "A cable from the TS-480's 9-pin COM port to the computer, usually through a USB-to-serial adapter.",
             "A Windows 10 or 11 computer.",
             "A dummy load for the first transmit test.",
+            "Optional, to hear the radio through the computer: a DigiRig (or another USB sound-card "
+            "interface) connected to the TS-480's data port.",
         ]
     ),
     *note(
@@ -324,7 +330,9 @@ story += [
         "or at least a series resistor) that it doesn't load the radio's IF. The tap can carry a strong "
         "signal while you transmit.",
     ),
-    PageBreak(),
+    # Setup starts on a fresh page, without leaving a blank one when page 1
+    # is exactly full.
+    CondPageBreak(4 * inch),
 ]
 
 # ---- setup steps -------------------------------------------------------------------
@@ -451,16 +459,26 @@ story.append(
         ),
         bullets(
             [
-                "Tune the radio, in AM mode, to a station with a steady carrier on a known frequency: "
+                "Tune the radio to a station with a steady carrier on a known frequency: "
                 "for example WWV on 5000, 10000 or 15000 kHz, or CHU on 3330, 7850 or 14670 kHz.",
                 f"Click {ui('Calibrate')} in the toolbar. In the window that opens, check that "
-                f"{ui('Its true frequency')} shows the station's frequency in kHz.",
-                f"Zoom in with the {ui('+')} button next to {ui('Span')} until the carrier is a thin, clear line.",
-                "Click exactly on the center of the carrier.",
+                f"{ui('Carrier frequency')} shows the station's frequency in kHz.",
+                f"Click {ui('Calibrate all modes')}. For about 15 seconds Seventy3 switches the radio through "
+                "AM, USB, LSB, CW, FM and FSK (receive only), finds the carrier in each, and corrects them all. "
+                "The radio returns to the mode it was in.",
             ],
             numbered=True,
         ),
-        check("A message at the bottom right confirms the calibration."),
+        check(
+            "A message at the bottom right lists the corrections. In every mode, the carrier now sits on "
+            "its true frequency, and SSB signals line up with the passband shading."
+        ),
+        P(
+            f"To fine-tune by hand, keep the Calibrate window open and click the centre of the carrier, or nudge "
+            f"the display with {ui('←')} and {ui('→')} (10 Hz; {ui('Shift')} for 100 Hz, {ui('Ctrl')} for 1 Hz). "
+            f"{ui('Settings' + SEP + 'IF receiver')} has the same nudge buttons.",
+            small,
+        ),
     )
 )
 
@@ -475,6 +493,12 @@ story.append(
                 "until it goes away.",
                 "If signals you can hear on the radio don't show on the waterfall, raise it.",
             ]
+        ),
+        P(
+            "An IF tap delivers a strong signal, so overload starting at around 20 dB is normal. While you "
+            "transmit or tune, Seventy3 turns the dongle's gain right down and restores it on receive, so "
+            "your own signal doesn't overload it.",
+            small,
         ),
     )
 )
@@ -502,6 +526,39 @@ story.append(
     )
 )
 
+story.append(
+    step(
+        9,
+        "Hear the radio through the computer (optional)",
+        P(
+            "With a DigiRig connected to the TS-480's data port, Seventy3 can play the radio's audio through "
+            "the computer's speakers or headphones, with Thetis-style noise reduction."
+        ),
+        bullets(
+            [
+                "Plug the DigiRig's USB cable into the computer. Windows lists it as a sound card called "
+                f"{ui('USB Audio Device')} (or similar).",
+                f"Click {ui('Audio')} in the toolbar, or open {ui('Settings' + SEP + 'Audio')} and tick "
+                f"{ui('Play the rig' + chr(39) + 's audio through the speakers')}.",
+                f"Leave {ui('Rig audio in')} and {ui('Speakers')} on {ui('Automatic')}: Seventy3 picks the "
+                "USB sound card for the radio and the computer's normal speakers for output. Pick others "
+                "here if needed.",
+                f"Watch the level meter under {ui('Status')} on a strong signal. Peaks around −20 to −10 dBFS "
+                "are right. To change it, open Windows Sound settings, then Recording, the USB sound card, "
+                f"{ui('Properties')}, {ui('Levels')}.",
+                f"Choose noise reduction with the {ui('NR')} menu in the toolbar (details below).",
+            ],
+            numbered=True,
+        ),
+        check(f"You hear the radio, and the bottom bar shows a green dot and {ui('Audio')} with the delay in ms."),
+        note(
+            "Safety",
+            f"On {ui('Automatic')}, Seventy3 never sends audio to the USB sound card, so it can't key the "
+            "radio through VOX. It mutes the speakers while you transmit or tune.",
+        ),
+    )
+)
+
 story += [Spacer(1, 6), P("<b>That's it: you're ready to operate.</b> The rest of this guide is a reference for everyday use.", body)]
 
 # ---- reference ---------------------------------------------------------------------
@@ -523,6 +580,13 @@ everyday = [
             ["Work a POTA activator", "Click the spot in the list, or its label on the waterfall. "
              "Seventy3 sets the frequency and mode."],
             ["Transmit", f"Hold {ui('Space')}, or click {ui('PTT')}. {ui('Esc')} always stops."],
+            ["Tune an antenna tuner", f"Click {ui('TUNE')}. The radio switches to AM at 20 W, sends a carrier for up "
+             f"to 10 seconds, then returns to your power and mode. Click again or press {ui('Esc')} to stop early. "
+             f"Power, mode and time are in {ui('Settings' + SEP + 'Rig (CAT)')}."],
+            ["Listen, change volume", f"{ui('Audio')} in the toolbar turns the speakers on or off; the slider "
+             "next to it is the volume."],
+            ["Reduce noise", f"Pick {ui('NR1')} to {ui('NR4')} in the toolbar. {ui('ANF')} removes steady tones; "
+             f"{ui('NB')} removes clicks and pops."],
         ],
         [W1, CONTENT_W - W1],
     ),
@@ -536,14 +600,20 @@ story += [
         f"signed off. The sort button switches between newest first and by frequency. {ui('Spots')} in the "
         "toolbar hides or shows the list."
     )]),
+    KeepTogether([P("Noise reduction", h3), P(
+        f"The four modes are the ones Thetis has. {ui('NR1')} (adaptive LMS) is light and good for weak CW. "
+        f"{ui('NR2')} (spectral, WDSP's EMNR) is the usual choice for SSB. {ui('NR3')} (RNNoise, a "
+        f"neural network trained on speech) is strongest on noisy SSB. {ui('NR4')} (libspecbleach) lets you "
+        f"set how many dB to take off. {ui('Settings' + SEP + 'Audio')} has each mode's settings, the audio "
+        "filter, the noise-blanker threshold and AGC. NR2 and NR4 add about 65 ms of delay."
+    )]),
     KeepTogether([P("Updates", h3), P(
         f"Seventy3 looks for a new version when it starts and once a day. When there is one, a bar at the top "
         f"offers {ui('Update and restart')}. Updates are digitally signed: Seventy3 checks the signature and "
         "the downloaded file before installing, and never restarts while you're transmitting. To turn off "
         f"automatic checks, or to check now, open {ui('Settings' + SEP + 'About')}."
     )]),
-    P("Troubleshooting", h2),
-    grid(
+    KeepTogether([P("Troubleshooting", h2), grid(
         [
             ["Message or problem", "What to do"],
             [ui("no CAT port selected"), f"Choose the {ui('CAT port')} in {ui('Settings' + SEP + 'Rig (CAT)')}."],
@@ -559,11 +629,18 @@ story += [
             ["Waterfall blank, or all one color", "Check the cable from the IF tap, then the RF gain (step 7)."],
             ["Signals move the wrong way when tuning", "See step 5."],
             ["Spot labels don't line up with signals", "Calibrate (step 6)."],
-            [ui("ADC overload"), "Lower the RF gain, or add an attenuator at the IF tap."],
+            [ui("ADC overload"), "Lower the RF gain, or add an attenuator at the IF tap. Above about "
+             "20 dB this is normal with a strong IF tap."],
+            ["LSB or CW signals sit beside the passband", "Calibrate all modes (step 6)."],
+            [ui("No USB sound card found"), f"Plug in the DigiRig, or choose the input in "
+             f"{ui('Settings' + SEP + 'Audio')}."],
+            [ui("No speakers found apart from the USB sound card"), f"Choose the output in "
+             f"{ui('Settings' + SEP + 'Audio')}."],
+            ["Audio is distorted or very quiet", "Check the input level meter in Settings > Audio (step 9)."],
             ["The window doesn't open", f"Start Seventy3 with {mono('--opengl')} (step 2)."],
         ],
         [2.35 * inch, CONTENT_W - 2.35 * inch],
-    ),
+    )]),
     Spacer(1, 4),
     KeepTogether([P("Getting help", h3), P(
         f"Report problems at {ui('github.com/KK4ODA/Seventy3/issues')}. Please attach the log file. To find it, "

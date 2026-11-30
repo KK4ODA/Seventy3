@@ -1,6 +1,6 @@
 [package]
 name = "seventy3"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Panadapter, waterfall and CAT control for the Kenwood TS-480, fed by an RTL-SDR on the rig's first IF"
@@ -36,7 +36,6 @@ base64 = "0.23"
 getrandom = "0.4"
 cpal = "0.18"
 nnnoiseless = "0.5"
-hound = "3.5"
 ringbuf = "0.4"
 
 [profile.dev]
