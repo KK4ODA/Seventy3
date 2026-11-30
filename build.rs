@@ -67,8 +67,46 @@ fn main() {
         avx.compile("specbleach_avx");
     }
 
+    build_rnnoise(msvc);
+
     if !target.contains("windows") {
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=m");
     }
+}
+
+/// RNNoise 0.2 (NR3), the same code and model as Thetis's NR3. Built with
+/// USE_WEIGHTS_FILE: the model is loaded from model/rnnoise_weights_large.bin
+/// at run time instead of being compiled in (78 MB of C), and with
+/// DISABLE_DEBUG_FLOAT, as Thetis builds it.
+fn build_rnnoise(msvc: bool) {
+    let root = PathBuf::from("third_party/rnnoise");
+    println!("cargo:rerun-if-changed={}", root.display());
+    let files = [
+        "celt_lpc.c",
+        "denoise.c",
+        "kiss_fft.c",
+        "nnet.c",
+        "nnet_default.c",
+        "parse_lpcnet_weights.c",
+        "pitch.c",
+        "rnn.c",
+        "rnnoise_data.c",
+        "rnnoise_tables.c",
+    ];
+    let mut b = cc::Build::new();
+    b.include(root.join("include"))
+        .include(root.join("src"))
+        .define("USE_WEIGHTS_FILE", None)
+        .define("DISABLE_DEBUG_FLOAT", None)
+        .warnings(false)
+        .cargo_warnings(false)
+        .opt_level(2);
+    if !msvc {
+        b.flag("-std=gnu11");
+    }
+    for f in files {
+        b.file(root.join("src").join(f));
+    }
+    b.compile("rnnoise");
 }

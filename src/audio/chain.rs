@@ -155,7 +155,13 @@ fn make_nr(cfg: &DspSettings) -> Nr {
         NrMode::Off => Nr::Off,
         NrMode::Nr1 => Nr::Nr1(Box::new(Lms::nr1())),
         NrMode::Nr2 => Nr::Nr2(Box::new(Emnr::new(f64::from(RATE), cfg.nr2.emnr()))),
-        NrMode::Nr3 => Nr::Nr3(Box::default()),
+        NrMode::Nr3 => match Nr3::new() {
+            Some(nr) => Nr::Nr3(Box::new(nr)),
+            None => {
+                log::warn!("NR3 couldn't start");
+                Nr::Off
+            }
+        },
         NrMode::Nr4 => match Nr4::new(RATE, cfg.nr4) {
             Some(nr) => Nr::Nr4(Box::new(nr)),
             None => {

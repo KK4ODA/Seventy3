@@ -605,9 +605,10 @@ story += [
         f"The four modes are the ones Thetis has, and each is checked with real speech: clean speech has to "
         f"come through intact. {ui('NR2')} (spectral, WDSP's EMNR) is the usual choice for SSB and takes "
         f"10 to 20 dB off the noise. {ui('NR4')} (libspecbleach) is gentler and lets you set how many dB "
-        f"to take off. {ui('NR3')} (RNNoise, a neural network trained on speech) removes the most noise, "
-        f"but if it swallows the speech on your station, use NR2 or NR4. {ui('NR1')} (adaptive LMS) is light "
-        f"and suits weak CW; it makes voices sound hollow. Delays: NR2 about 85 ms, NR4 65 ms, NR3 20 ms."
+        f"to take off. {ui('NR3')} (RNNoise, the same neural network as Thetis's NR3) removes the most "
+        f"noise. It works best with the radio's SSB low cut at 100 Hz; with less low end, Seventy3 rebuilds "
+        f"the voice's pitch range so RNNoise still recognises the speech. {ui('NR1')} (adaptive LMS) is light "
+        f"and suits weak CW; it makes voices sound hollow. Delays: NR2 about 85 ms, NR4 65 ms, NR3 30 ms."
     ), P(
         f"{ui('ANF')} notches out steady tones (a carrier, someone tuning up); it thins voices a little, so "
         f"leave it off otherwise. {ui('NB')} removes isolated clicks such as electric fences and static "
@@ -649,8 +650,9 @@ story += [
              f"{ui('Settings' + SEP + 'Audio')}."],
             ["Audio is distorted or very quiet", "Check the input level meter in Settings > Audio (step 9)."],
             ["Noise reduction distorts or chops the speech", f"Update to 0.2.2 or later ({ui('Settings' + SEP + 'About')}, "
-             f"{ui('Check now')}): earlier versions had faults in NR2, NR3 and the noise blanker. If NR3 still "
-             "swallows the speech, use NR2 or NR4, and please report it."],
+             f"{ui('Check now')}): earlier versions had faults in NR2, NR3 and the noise blanker."],
+            ["NR3 removes the speech", "Update to the latest version. Set the radio's SSB low cut to 100 Hz. "
+             "If it still happens, use NR2 or NR4 and please report it."],
             ["Noise warbles or pumps up in pauses", f"In {ui('Settings' + SEP + 'Audio')}, turn {ui('AGC')} off and set "
              f"NR2's noise estimate to {ui('MMSE')}."],
             ["The window doesn't open", f"Start Seventy3 with {mono('--opengl')} (step 2)."],

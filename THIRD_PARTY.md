@@ -38,15 +38,21 @@ Vendored in `third_party/libspecbleach/thirdparty/pffft/`.
 - Licence: FFTPACK licence, a BSD-style licence
   (`third_party/libspecbleach/thirdparty/pffft/LICENSE.txt`)
 
-## RNNoise, via nnnoiseless (NR3)
+## RNNoise (NR3)
 
-The `nnnoiseless` crate is a Rust port of RNNoise, including its trained
-model.
+Vendored in `third_party/rnnoise/` (RNNoise 0.2, with its large 2024 model,
+the same as Thetis's NR3) and compiled into Seventy3 by `build.rs`.
 
-- RNNoise: Jean-Marc Valin, Mozilla, the Xiph.Org Foundation and others
-- nnnoiseless: Joe Neeman
-- Licence: BSD 3-Clause
-- Source: https://github.com/jneem/nnnoiseless, https://github.com/xiph/rnnoise
+- Copyright (c) 2007-2017, 2024 Jean-Marc Valin; (c) 2023 Amazon;
+  (c) 2017 Mozilla; (c) 2005-2017 Xiph.Org Foundation; (c) 2003-2004 Mark
+  Borgerding
+- Licence: BSD 3-Clause (`third_party/rnnoise/COPYING`), code and model
+- Source: https://github.com/xiph/rnnoise
+
+## Test speech
+
+`src/audio/testdata/digits_8k.raw` (used only by the tests) is made from the
+Free Spoken Digit Dataset, CC BY-SA 4.0; see `src/audio/testdata/README.md`.
 
 ## Rust crates
 
@@ -61,12 +67,12 @@ it is out of date or a dependency brings in a licence not accepted in
 
 ## Licence texts
 
-### RNNoise / nnnoiseless (BSD 3-Clause)
+### RNNoise (BSD 3-Clause)
 
 ```text
-Copyright (c) 2020, Joe Neeman
+Copyright (c) 2007-2017, 2024 Jean-Marc Valin
+Copyright (c) 2023 Amazon
 Copyright (c) 2017, Mozilla
-Copyright (c) 2007-2017, Jean-Marc Valin
 Copyright (c) 2005-2017, Xiph.Org Foundation
 Copyright (c) 2003-2004, Mark Borgerding
 

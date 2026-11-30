@@ -56,8 +56,10 @@ impl BandPass {
     pub fn new(fs: f64, low_hz: f64, high_hz: f64) -> Self {
         // Q of the two sections of a 4th-order Butterworth.
         let (q1, q2) = (0.541_196_1, 1.306_563);
-        let high = high_hz.clamp(500.0, fs * 0.45);
-        let low = low_hz.clamp(20.0, high - 100.0);
+        // Keep the corners sane; callers choose them freely otherwise (NR3's
+        // pitch helper uses an 80-200 Hz band).
+        let high = high_hz.clamp(40.0, fs * 0.45);
+        let low = low_hz.clamp(10.0, high * 0.9);
         BandPass {
             stages: [
                 Biquad::highpass(fs, low, q1),

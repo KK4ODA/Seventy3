@@ -516,6 +516,15 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         ui.end_row();
 
         match d.nr {
+            NrMode::Nr3 => {
+                ui.label("");
+                hint(
+                    ui,
+                    "Works best with the rig's SSB low cut at 100 Hz. With less low end, Seventy3 \
+                     rebuilds the voice's pitch range so RNNoise still recognises the speech.",
+                );
+                ui.end_row();
+            }
             NrMode::Nr2 => {
                 let names = |m: u8| match m {
                     0 => "Gaussian speech, linear",

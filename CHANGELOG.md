@@ -6,6 +6,27 @@ manifest, so it is what the in-app "What's new" shows.
 
 ## [Unreleased]
 
+### Fixed
+
+- NR3 removed most of the speech on SSB. RNNoise recognises a voice partly
+  by its pitch (85-250 Hz), and SSB audio usually has nothing below 300 Hz,
+  so it took voices for noise. NR3 now rebuilds a pitch region from the
+  voice's own harmonics when the audio has none, lets RNNoise hear it, and
+  takes it out again afterwards: SSB-band voices come through within a few
+  dB, with 25-35 dB less noise.
+- NR3 is now RNNoise 0.2 with its large 2024 model, the same code and model
+  as Thetis's NR3 (it was a Rust port of the 2017 original). Its delay is
+  30 ms.
+- Clicking a spot's callsign, park or frequency in the list didn't tune to
+  it: the text was selectable and took the click. Spots now show a pointing
+  hand and tune wherever you click.
+
+### Added
+
+- NR2 "Noise post-processing", as in Thetis (Settings > Audio): puts back a
+  little of the removed noise to smooth the background. Off by default, as
+  in Thetis.
+
 ### Changed
 
 - Quick Start Guide: the noise-reduction section describes each mode as it
