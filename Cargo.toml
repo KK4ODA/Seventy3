@@ -34,6 +34,10 @@ ed25519-dalek = "3"
 sha2 = "0.11"
 base64 = "0.23"
 getrandom = "0.4"
+cpal = "0.18"
+nnnoiseless = "0.5"
+hound = "3.5"
+ringbuf = "0.4"
 
 [profile.dev]
 opt-level = 1
@@ -48,3 +52,6 @@ codegen-units = 1
 # Unwinding (the default) is relied on: dropping the rig handle on a panic
 # sends RX; so a crash never leaves the transmitter keyed.
 panic = "unwind"
+
+[build-dependencies]
+cc = "1"

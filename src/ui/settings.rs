@@ -5,6 +5,7 @@ use egui::{RichText, Ui};
 use super::theme;
 use crate::config::{Palette, Settings};
 use crate::dsp::ifmap::TS480_FIRST_IF_HZ;
+use crate::rig::protocol::Mode;
 use crate::rig::serial::{BAUD_RATES, PortInfo, list_ports};
 use crate::sdr::SAMPLE_RATES;
 use crate::update::{RELEASES_PAGE, UpdateState};
@@ -158,6 +159,20 @@ fn rig_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings) {
         ui.label("Space bar");
         ui.checkbox(&mut s.space_bar_ptt, "Hold to transmit");
         ui.end_row();
+
+        ui.label("Tune power");
+        ui.add(egui::Slider::new(&mut s.tune.power_w, 5..=50).suffix(" W"));
+        ui.end_row();
+        ui.label("Tune carrier");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut s.tune.mode, Mode::Am, "AM");
+            ui.radio_value(&mut s.tune.mode, Mode::Fm, "FM");
+            ui.label(RichText::new("(AM is limited to 25 W)").small().color(theme::TEXT_DIM));
+        });
+        ui.end_row();
+        ui.label("Tune stops after");
+        ui.add(egui::Slider::new(&mut s.tune.seconds, 3..=30).suffix(" s"));
+        ui.end_row();
     });
     hint(ui, "Esc always stops transmitting. Closing Seventy3 unkeys the rig.");
 }
@@ -197,16 +212,45 @@ fn receiver_tab(ui: &mut Ui, s: &mut Settings, gains: &[i32]) {
         ui.end_row();
 
         ui.label("IF centre");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut sdr.if_map.if_center_hz)
-                    .speed(1.0)
-                    .range(72_000_000.0..=74_000_000.0)
-                    .suffix(" Hz")
-                    .max_decimals(0),
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut sdr.if_map.if_center_hz)
+                        .speed(1.0)
+                        .range(72_000_000.0..=74_000_000.0)
+                        .suffix(" Hz")
+                        .max_decimals(0),
+                );
+                ui.label(
+                    RichText::new(format!("{:+.0} Hz", sdr.if_map.if_center_hz - TS480_FIRST_IF_HZ))
+                        .color(theme::TEXT_DIM),
+                );
+                if ui.small_button("Reset").on_hover_text("Back to 73.095 MHz").clicked() {
+                    sdr.if_map.if_center_hz = TS480_FIRST_IF_HZ;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for step in [-100.0, -10.0, -1.0, 1.0, 10.0, 100.0] {
+                    if ui.small_button(format!("{step:+.0}")).clicked() {
+                        sdr.if_map.if_center_hz += step;
+                    }
+                }
+                ui.label(RichText::new("Hz").small().color(theme::TEXT_DIM));
+            });
+        });
+        ui.end_row();
+
+        ui.label("Mode corrections");
+        ui.vertical(|ui| {
+            let c = sdr.if_map.mode_corrections;
+            let text = format!(
+                "USB {:+.0}  LSB {:+.0}  CW {:+.0}  CW-R {:+.0}  FM {:+.0}  FSK {:+.0}  FSK-R {:+.0} Hz",
+                c.usb, c.lsb, c.cw, c.cw_r, c.fm, c.fsk, c.fsk_r
             );
-            if ui.small_button("Reset").on_hover_text("Back to 73.095 MHz").clicked() {
-                sdr.if_map.if_center_hz = TS480_FIRST_IF_HZ;
+            ui.label(RichText::new(text).small());
+            if ui.small_button("Reset").on_hover_text("Forget the per-mode corrections").clicked() {
+                sdr.if_map.mode_corrections = Default::default();
             }
         });
         ui.end_row();
@@ -225,9 +269,9 @@ fn receiver_tab(ui: &mut Ui, s: &mut Settings, gains: &[i32]) {
     });
     hint(
         ui,
-        "Use Calibrate (toolbar) rather than editing the IF centre by hand: tune the rig to a \
-         carrier on a known frequency and click it. The tuner offset keeps the RTL-SDR's DC \
-         spike away from the dial frequency.",
+        "Use Calibrate (toolbar) to set the IF centre and the mode corrections from a carrier on a \
+         known frequency; the buttons above fine-tune it. A higher IF centre moves signals right. \
+         The tuner offset keeps the RTL-SDR's DC spike away from the dial frequency.",
     );
     if cfg!(windows) {
         hint(
@@ -267,14 +311,14 @@ fn display_tab(ui: &mut Ui, s: &mut Settings) {
         ui.label("Waterfall speed");
         egui::ComboBox::from_id_salt("speed")
             .selected_text(match d.frames_per_line {
-                1 => "Fast",
-                2 => "Medium",
-                _ => "Slow",
+                1 => "Fast (10 s)",
+                2 => "Medium (20 s)",
+                _ => "Slow (40 s)",
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut d.frames_per_line, 1, "Fast");
-                ui.selectable_value(&mut d.frames_per_line, 2, "Medium");
-                ui.selectable_value(&mut d.frames_per_line, 4, "Slow");
+                ui.selectable_value(&mut d.frames_per_line, 1, "Fast (10 s)");
+                ui.selectable_value(&mut d.frames_per_line, 2, "Medium (20 s)");
+                ui.selectable_value(&mut d.frames_per_line, 4, "Slow (40 s)");
             });
         ui.end_row();
 

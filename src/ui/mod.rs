@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, CornerRadius, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 
 use crate::bands::{BANDS, Band, band_for};
+use crate::calibrate;
 use crate::config::{BandMemory, Palette, Settings};
 use crate::demo;
 use crate::dsp::spectrum::{MAX_ZOOM, SpectrumFrame};
@@ -52,7 +53,36 @@ pub struct LaunchOptions {
 
 struct Calibration {
     known_khz: String,
+    /// "Calibrate all modes" in progress.
+    run: Option<ModeCalRun>,
 }
+
+/// State of a "Calibrate all modes" run: the rig is stepped through
+/// [`calibrate::MODE_SEQUENCE`] and the carrier is located in each mode.
+struct ModeCalRun {
+    dial_hz: u64,
+    /// Where the carrier really is, relative to the dial.
+    true_offset_hz: f64,
+    original_mode: Option<Mode>,
+    original_zoom: u32,
+    step: usize,
+    /// When the mode for this step was requested.
+    requested: Instant,
+    /// When the rig confirmed the mode; frames are used after it settles.
+    confirmed: Option<Instant>,
+    acc: Vec<f32>,
+    acc_n: u32,
+    geometry: (u64, f64, f64),
+    measured: Vec<(Mode, f64)>,
+    failed: Vec<Mode>,
+}
+
+/// After a mode change, wait this long before measuring (frames in flight).
+const CAL_SETTLE: Duration = Duration::from_millis(1000);
+/// Frames averaged per mode.
+const CAL_FRAMES: u32 = 8;
+/// Give up on a mode the rig won't switch to after this long.
+const CAL_STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct App {
     settings: Settings,
@@ -70,13 +100,20 @@ pub struct App {
 
     waterfall: Waterfall,
     trace: Trace,
-    trace_dial: u64,
+    /// RF reference (dial + mode correction) the trace was averaged at.
+    trace_ref: f64,
     line_acc: Vec<f32>,
     line_count: u32,
     floor_est: Option<f32>,
     colors_applied: (Palette, f32, f32),
     /// (start of this second, frames so far, frames in the last second)
     frames_this_sec: (Instant, u32, u32),
+    /// Smoothed spectrum frame rate, for sizing the waterfall.
+    fps_est: f32,
+    /// The receiver is running with its transmit (minimum) gain.
+    sdr_on_air: bool,
+    /// Don't report ADC overload until then (just back from transmit).
+    overload_quiet_until: Instant,
 
     pan: PanState,
     vfo: VfoState,
@@ -102,6 +139,19 @@ pub struct App {
     screenshot_requested: bool,
     screenshot: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
 }
+
+/// The receiver settings to run with: while transmitting, the IF tap sees
+/// our own signal, so the dongle's gain drops to its minimum.
+fn effective_sdr(sdr: &crate::sdr::SdrSettings, on_air: bool) -> crate::sdr::SdrSettings {
+    let mut s = sdr.clone();
+    if on_air {
+        s.gain_tenths_db = Some(0);
+    }
+    s
+}
+
+/// Seconds of history the waterfall shows at its fastest speed.
+const WATERFALL_FAST_SECS: f32 = 10.0;
 
 fn rig_options(s: &Settings) -> RigOptions {
     RigOptions {
@@ -212,12 +262,15 @@ impl App {
             notify,
             waterfall: Waterfall::default(),
             trace: Trace::default(),
-            trace_dial: 0,
+            trace_ref: 0.0,
             line_acc: Vec::new(),
             line_count: 0,
             floor_est: None,
             colors_applied: (Palette::Classic, f32::NAN, f32::NAN),
             frames_this_sec: (Instant::now(), 0, 0),
+            fps_est: 0.0,
+            sdr_on_air: false,
+            overload_quiet_until: Instant::now(),
             pan: PanState::default(),
             vfo: VfoState::default(),
             spots_ui: SpotsState::default(),
@@ -278,7 +331,7 @@ impl App {
         if demo_changed {
             self.sdr = build_sdr(s, self.sim.as_ref(), &self.notify);
         } else if s.sdr != self.built.sdr {
-            self.sdr.configure(s.sdr.clone());
+            self.sdr.configure(effective_sdr(&s.sdr, self.sdr_on_air));
         }
         if demo_changed || s.pota.refresh_secs != self.built.pota.refresh_secs {
             self.spots = build_spots(s, &self.notify);
@@ -359,6 +412,15 @@ impl App {
 
     // ---- spectrum frames ---------------------------------------------------------
 
+    /// Lines filling the waterfall: Fast shows ~10 s, and slower speeds
+    /// combine frames per line, so the line count (and each line's height)
+    /// stays the same while history gets longer.
+    fn waterfall_lines(&self) -> usize {
+        let fps = if self.fps_est > 1.0 { self.fps_est } else { self.settings.sdr.frames_per_sec };
+        let lines = (WATERFALL_FAST_SECS * fps / 5.0).round() as usize * 5;
+        lines.clamp(60, waterfall::LINES)
+    }
+
     fn levels(&self) -> (f32, f32) {
         let d = &self.settings.display;
         if d.auto_level { (self.floor_est.unwrap_or(d.floor_db) - 4.0, d.range_db) } else { (d.floor_db, d.range_db) }
@@ -366,11 +428,15 @@ impl App {
 
     fn take_frames(&mut self, ctx: &egui::Context, rig: &RigState) {
         let dial = rig.freq_hz;
+        // Where offset 0 of each frame really is in RF: the dial, corrected
+        // for the TS-480's per-mode IF shift.
+        let rf_ref = dial as f64 + self.settings.sdr.if_map.correction(rig.mode);
         let frames: Vec<SpectrumFrame> = self.sdr.take_frames();
         let paused = rig.transmitting && self.settings.display.pause_on_tx;
         let d = self.settings.display.clone();
         for frame in frames {
             self.frames_this_sec.1 += 1;
+            self.feed_mode_calibration(&frame, rig);
             if self.waterfall.generation != frame.generation || self.waterfall.width() != frame.db.len() {
                 self.waterfall.reset(frame.db.len(), frame.generation, frame.start_hz, frame.col_hz);
                 self.trace = Trace {
@@ -379,7 +445,7 @@ impl App {
                     start_hz: frame.start_hz,
                     col_hz: frame.col_hz,
                 };
-                self.trace_dial = dial;
+                self.trace_ref = rf_ref;
                 self.line_acc.clear();
                 self.line_count = 0;
             }
@@ -392,10 +458,10 @@ impl App {
 
             // The trace: averaged, unless the dial moved (then averaging
             // would smear the old and new spectra together).
-            if dial != self.trace_dial {
+            if rf_ref != self.trace_ref {
                 self.trace.db.clone_from(&frame.db);
                 self.trace.peak.clone_from(&frame.db);
-                self.trace_dial = dial;
+                self.trace_ref = rf_ref;
             } else {
                 let a = d.averaging.clamp(0.0, 0.95);
                 for (t, &x) in self.trace.db.iter_mut().zip(&frame.db) {
@@ -418,13 +484,15 @@ impl App {
                 if self.line_count >= d.frames_per_line.max(1) {
                     let n = self.line_count as f32;
                     let line: Vec<f32> = self.line_acc.iter().map(|v| v / n).collect();
-                    self.waterfall.push(&line, dial as f64, rig.transmitting);
+                    self.waterfall.push(&line, rf_ref, rig.transmitting);
                     self.line_acc.iter_mut().for_each(|v| *v = 0.0);
                     self.line_count = 0;
                 }
             }
         }
         if self.frames_this_sec.0.elapsed() >= Duration::from_secs(1) {
+            let fps = self.frames_this_sec.1 as f32;
+            self.fps_est = if self.fps_est == 0.0 { fps } else { 0.8 * self.fps_est + 0.2 * fps };
             self.frames_this_sec = (Instant::now(), 0, self.frames_this_sec.1);
         }
 
@@ -444,6 +512,7 @@ impl App {
 
     fn keys(&mut self, ctx: &egui::Context, rig: &RigState) {
         let typing = ctx.egui_wants_keyboard_input();
+        let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
         let (space, esc, left, right, zin, zout, focused, shift) = ctx.input(|i| {
             (
                 i.key_down(Key::Space),
@@ -462,6 +531,7 @@ impl App {
                 self.rig.ptt(false);
             }
             self.keyboard_ptt = false;
+            self.finish_mode_calibration(false);
             self.calibration = None;
         }
         if self.settings.space_bar_ptt && !typing && rig.connected {
@@ -478,7 +548,19 @@ impl App {
             self.rig.ptt(false);
             self.keyboard_ptt = false;
         }
-        if !typing {
+        let calibrating = self.calibration.as_ref().is_some_and(|c| c.run.is_none());
+        if !typing && calibrating && (left || right) {
+            // Nudge the display by moving the IF centre.
+            let step = if ctrl {
+                1.0
+            } else if shift {
+                100.0
+            } else {
+                10.0
+            };
+            let delta = if right { step } else { -step };
+            self.settings.sdr.if_map = self.settings.sdr.if_map.calibrated(0.0, delta);
+        } else if !typing {
             let step = i64::from(self.settings.tuning.step_hz) * if shift { 10 } else { 1 };
             if left {
                 self.tune_by(-step, rig.freq_hz);
@@ -564,8 +646,72 @@ impl App {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.ptt_button(ui, rig);
+                self.tune_button(ui, rig);
             });
         });
+    }
+
+    fn tune_button(&mut self, ui: &mut Ui, rig: &RigState) {
+        let (rect, resp) = ui.allocate_exact_size(vec2(78.0, 50.0), Sense::click());
+        let tuning = rig.tuning;
+        let enabled = rig.connected && (tuning || !(rig.transmitting || rig.ptt_engaged));
+        let fill = if tuning {
+            theme::WARN
+        } else if resp.hovered() && enabled {
+            theme::RAISED_HOVER
+        } else {
+            theme::RAISED
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(8),
+            fill,
+            Stroke::new(1.5, if enabled { theme::WARN } else { theme::BORDER }),
+            StrokeKind::Inside,
+        );
+        let t = &self.settings.tune;
+        let (title, sub) = if tuning {
+            let secs = rig.ptt_since.map_or(0, |s| s.elapsed().as_secs());
+            ("TUNING", format!("{secs} s"))
+        } else {
+            ("TUNE", format!("{} W {}", t.power_w, t.mode.label()))
+        };
+        let color = if tuning {
+            theme::BG
+        } else if enabled {
+            theme::TEXT
+        } else {
+            theme::TEXT_FAINT
+        };
+        painter.text(
+            rect.center() - vec2(0.0, 7.0),
+            egui::Align2::CENTER_CENTER,
+            title,
+            egui::FontId::proportional(15.0),
+            color,
+        );
+        painter.text(
+            rect.center() + vec2(0.0, 12.0),
+            egui::Align2::CENTER_CENTER,
+            sub,
+            egui::FontId::proportional(11.0),
+            if tuning { theme::BG } else { theme::TEXT_DIM },
+        );
+        let resp = resp.on_hover_text(
+            "Sends a low-power carrier for your antenna tuner, then puts the power and mode back. \
+             Click again or press Esc to stop early.",
+        );
+        if resp.clicked() && enabled {
+            if tuning {
+                self.rig.tune_stop();
+            } else {
+                self.rig.tune(t.power_w, t.mode, Duration::from_secs(u64::from(t.seconds)));
+            }
+        }
+        if let Some(e) = &rig.tune_error {
+            ui.label(RichText::new(e).small().color(theme::WARN));
+        }
     }
 
     fn ptt_button(&mut self, ui: &mut Ui, rig: &RigState) {
@@ -678,7 +824,7 @@ impl App {
                     None
                 } else {
                     let dial = self.rig.state().freq_hz;
-                    Some(Calibration { known_khz: format!("{:.3}", dial as f64 / 1000.0) })
+                    Some(Calibration { known_khz: format!("{:.3}", dial as f64 / 1000.0), run: None })
                 };
             }
 
@@ -734,7 +880,7 @@ impl App {
                 )
             };
             vfo::status_dot(ui, color, RichText::new(text).small());
-            if sdr.overload {
+            if sdr.overload && !self.sdr_on_air && Instant::now() >= self.overload_quiet_until {
                 ui.label(RichText::new("ADC overload: lower the RF gain").small().strong().color(theme::TX));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -744,29 +890,218 @@ impl App {
         });
     }
 
-    fn calibration_window(&mut self, ctx: &egui::Context) {
+    fn calibration_window(&mut self, ctx: &egui::Context, rig: &RigState) {
         let Some(cal) = &mut self.calibration else { return };
         let mut open = true;
+        let mut start = false;
+        let mut stop = false;
+        let can_start = rig.connected && !rig.transmitting && !rig.ptt_engaged;
+        let if_offset = self.settings.sdr.if_map.if_center_hz - crate::dsp::ifmap::TS480_FIRST_IF_HZ;
         egui::Window::new("Calibrate")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 150.0))
             .show(ctx, |ui| {
-                ui.set_max_width(360.0);
+                ui.set_max_width(380.0);
                 ui.label(
-                    "1. Tune the rig to a station on a known frequency with a steady carrier, \
-                     such as WWV or CHU in AM mode.",
+                    "Tune the radio exactly to a station with a steady carrier on a known frequency, \
+                     such as WWV or CHU, and enter its frequency:",
                 );
-                ui.label("2. Zoom in, then click the centre of the carrier on the waterfall.");
                 ui.horizontal(|ui| {
-                    ui.label("Its true frequency:");
-                    ui.add(egui::TextEdit::singleline(&mut cal.known_khz).desired_width(100.0));
+                    ui.label("Carrier frequency:");
+                    ui.add_enabled(
+                        cal.run.is_none(),
+                        egui::TextEdit::singleline(&mut cal.known_khz).desired_width(100.0),
+                    );
                     ui.label("kHz");
                 });
+                ui.add_space(6.0);
+                ui.label(RichText::new("All modes (recommended)").strong());
+                match &cal.run {
+                    None => {
+                        ui.label(
+                            RichText::new(
+                                "Seventy3 switches the radio through AM, USB, LSB, CW, FM and FSK for about \
+                                 15 seconds, finds the carrier in each mode, and corrects them all.",
+                            )
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
+                        if ui
+                            .add_enabled(can_start, egui::Button::new(RichText::new("Calibrate all modes").strong()))
+                            .clicked()
+                        {
+                            start = true;
+                        }
+                    }
+                    Some(run) => {
+                        let mode = calibrate::MODE_SEQUENCE[run.step.min(calibrate::MODE_SEQUENCE.len() - 1)];
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!(
+                                "Measuring {} ({} of {})…",
+                                mode.label(),
+                                run.step + 1,
+                                calibrate::MODE_SEQUENCE.len()
+                            ));
+                        });
+                        if ui.button("Stop").clicked() {
+                            stop = true;
+                        }
+                    }
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Fine adjustment").strong());
+                ui.label(
+                    RichText::new(
+                        "Click the centre of the carrier on the waterfall to line up the mode you're in, \
+                         or nudge the display with the left and right arrow keys (10 Hz; Shift 100 Hz, \
+                         Ctrl 1 Hz).",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.label(
+                    RichText::new(format!("IF centre: {if_offset:+.0} Hz from 73.095 MHz"))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
             });
+        if start {
+            self.start_mode_calibration(rig);
+        }
+        if stop {
+            self.finish_mode_calibration(false);
+        }
         if !open {
+            self.finish_mode_calibration(false);
             self.calibration = None;
+        }
+    }
+
+    // ---- calibrate all modes ---------------------------------------------------
+
+    fn start_mode_calibration(&mut self, rig: &RigState) {
+        let Some(cal) = &mut self.calibration else { return };
+        let Some(truth) = vfo::parse_freq_input(&cal.known_khz) else {
+            self.toast("Enter the carrier's frequency first", theme::WARN);
+            return;
+        };
+        if !rig.connected || rig.transmitting || rig.ptt_engaged {
+            return;
+        }
+        let original_zoom = self.settings.sdr.zoom;
+        // A 30 kHz view: room for the rig's mode shifts and dongle error.
+        self.settings.sdr.zoom = 6;
+        cal.run = Some(ModeCalRun {
+            dial_hz: rig.freq_hz,
+            true_offset_hz: truth as f64 - rig.freq_hz as f64,
+            original_mode: rig.mode,
+            original_zoom,
+            step: 0,
+            requested: Instant::now(),
+            confirmed: None,
+            acc: Vec::new(),
+            acc_n: 0,
+            geometry: (0, 0.0, 0.0),
+            measured: Vec::new(),
+            failed: Vec::new(),
+        });
+        self.rig.set_mode(calibrate::MODE_SEQUENCE[0]);
+    }
+
+    /// Accumulates frames for the current step once the mode has settled.
+    fn feed_mode_calibration(&mut self, frame: &SpectrumFrame, rig: &RigState) {
+        let Some(run) = self.calibration.as_mut().and_then(|c| c.run.as_mut()) else { return };
+        let Some(confirmed) = run.confirmed else { return };
+        if confirmed.elapsed() < CAL_SETTLE || rig.freq_hz != run.dial_hz {
+            return;
+        }
+        let geometry = (frame.generation, frame.start_hz, frame.col_hz);
+        if run.geometry != geometry || run.acc.len() != frame.db.len() {
+            run.geometry = geometry;
+            run.acc = vec![0.0; frame.db.len()];
+            run.acc_n = 0;
+        }
+        for (a, d) in run.acc.iter_mut().zip(&frame.db) {
+            *a += d;
+        }
+        run.acc_n += 1;
+    }
+
+    /// Advances the run: confirms mode changes, measures, finishes.
+    fn step_mode_calibration(&mut self, rig: &RigState) {
+        let Some(run) = self.calibration.as_mut().and_then(|c| c.run.as_mut()) else { return };
+        if rig.freq_hz != run.dial_hz || rig.transmitting || !rig.connected {
+            self.toast("Calibration stopped: the radio was retuned, keyed or disconnected", theme::WARN);
+            self.finish_mode_calibration(false);
+            return;
+        }
+        let mode = calibrate::MODE_SEQUENCE[run.step];
+        if run.confirmed.is_none() {
+            if rig.mode == Some(mode) {
+                run.confirmed = Some(Instant::now());
+            } else if run.requested.elapsed() > CAL_STEP_TIMEOUT {
+                run.failed.push(mode);
+                self.next_mode_calibration_step();
+            }
+            return;
+        }
+        if run.acc_n >= CAL_FRAMES {
+            let n = run.acc_n as f32;
+            let avg: Vec<f32> = run.acc.iter().map(|v| v / n).collect();
+            let (_, start, col) = run.geometry;
+            match calibrate::find_carrier(&avg, start, col, run.true_offset_hz, calibrate::SEARCH_HALF_WIDTH_HZ) {
+                Some(offset) => run.measured.push((mode, offset)),
+                None => run.failed.push(mode),
+            }
+            self.next_mode_calibration_step();
+        }
+    }
+
+    fn next_mode_calibration_step(&mut self) {
+        let Some(run) = self.calibration.as_mut().and_then(|c| c.run.as_mut()) else { return };
+        run.step += 1;
+        run.confirmed = None;
+        run.acc_n = 0;
+        if run.step >= calibrate::MODE_SEQUENCE.len() {
+            self.finish_mode_calibration(true);
+            return;
+        }
+        run.requested = Instant::now();
+        self.rig.set_mode(calibrate::MODE_SEQUENCE[run.step]);
+    }
+
+    /// Restores the rig and view; with `apply`, stores the results.
+    fn finish_mode_calibration(&mut self, apply: bool) {
+        let Some(run) = self.calibration.as_mut().and_then(|c| c.run.take()) else { return };
+        if let Some(m) = run.original_mode {
+            self.rig.set_mode(m);
+        }
+        self.settings.sdr.zoom = run.original_zoom;
+        if !apply {
+            return;
+        }
+        let old = self.settings.sdr.if_map;
+        match calibrate::apply_measurements(&old, run.dial_hz as f64, run.true_offset_hz, &run.measured) {
+            Some(new) => {
+                self.settings.sdr.if_map = new;
+                let mut summary: Vec<String> = run
+                    .measured
+                    .iter()
+                    .filter(|(m, _)| *m != Mode::Am)
+                    .map(|(m, _)| format!("{} {:+.0}", m.label(), new.mode_corrections.get(*m)))
+                    .collect();
+                if !run.failed.is_empty() {
+                    let names: Vec<&str> = run.failed.iter().map(|m| m.label()).collect();
+                    summary.push(format!("not measured: {}", names.join(", ")));
+                }
+                self.toast(format!("Calibrated all modes (Hz): {}", summary.join(", ")), theme::OK);
+                self.calibration = None;
+            }
+            None => self
+                .toast("No clear carrier found in AM. Tune to a steady carrier and check its frequency.", theme::WARN),
         }
     }
 
@@ -965,6 +1300,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let rig = self.rig.state();
+        let on_air = rig.transmitting || rig.ptt_engaged || rig.tuning;
+        if on_air != self.sdr_on_air {
+            self.sdr_on_air = on_air;
+            self.sdr.configure(effective_sdr(&self.settings.sdr, on_air));
+            if !on_air {
+                self.overload_quiet_until = Instant::now() + Duration::from_millis(1500);
+            }
+        }
         self.take_frames(&ctx, &rig);
         self.keys(&ctx, &rig);
         self.remember_band(&rig);
@@ -1038,6 +1381,8 @@ impl eframe::App for App {
             calibrating: self.calibration.is_some(),
             tuning: &self.settings.tuning,
             placeholder,
+            waterfall_lines: self.waterfall_lines(),
+            correction_hz: self.settings.sdr.if_map.correction(rig.mode),
         };
         let mut actions = Vec::new();
         let pan = &mut self.pan;
@@ -1066,7 +1411,8 @@ impl eframe::App for App {
         }
         self.auto_check_updates();
         self.restart_if_installed(&ctx, &rig);
-        self.calibration_window(&ctx);
+        self.step_mode_calibration(&rig);
+        self.calibration_window(&ctx, &rig);
         self.welcome_window(&ctx);
 
         // Toasts, bottom right.

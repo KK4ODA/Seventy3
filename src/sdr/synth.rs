@@ -225,7 +225,9 @@ impl IqSource for SynthSource {
 
         let dial = self.rig.freq_hz.load(Ordering::Relaxed) as f64;
         let t = self.wall_time();
-        let (fs, tuner, truth, gain) = (self.fs, self.tuner_hz, self.truth, self.gain_scale);
+        // The simulated rig may shift its IF per mode, like a real TS-480.
+        let truth = IfMap { if_center_hz: self.truth.if_center_hz + self.rig.if_shift(), ..self.truth };
+        let (fs, tuner, gain) = (self.fs, self.tuner_hz, self.gain_scale);
         let baseband = |rf: f64| truth.if_from_rf(dial, rf) - tuner;
         let in_band = |rf: f64| baseband(rf).abs() < fs / 2.0 + 5_000.0;
 

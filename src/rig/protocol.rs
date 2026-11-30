@@ -253,6 +253,11 @@ pub mod cmd {
         format!("FA{:011};", hz.clamp(MIN_FREQ_HZ, MAX_FREQ_HZ))
     }
 
+    /// Sets the transmit power, watts (5-100; 5-25 in AM on the TS-480).
+    pub fn set_power(watts: u16) -> String {
+        format!("PC{:03};", watts.clamp(5, 200))
+    }
+
     pub fn set_mode(mode: Mode) -> String {
         format!("MD{};", mode.code())
     }
