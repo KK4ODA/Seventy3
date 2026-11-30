@@ -297,11 +297,26 @@ pub struct Emnr {
     ae_zeta_thresh: f64,
     ae_psi: f64,
     nmask: Vec<f64>,
+    // Adapter between callers' block sizes and the core's.
+    pending: Vec<f32>,
+    ready: std::collections::VecDeque<f32>,
 }
 
+/// Block size the WDSP core runs on. Its output accumulator only works when
+/// the block size is a power of two that divides the frame increment (1024),
+/// as Thetis's DSP buffer sizes always are; other sizes (480, say) drop and
+/// repeat pieces of the output every few frames.
+pub const CORE_BLOCK: usize = 256;
+
 impl Emnr {
-    /// `rate`: sample rate; `bsize`: samples per `process` call (fixed).
-    pub fn new(rate: f64, bsize: usize, cfg: EmnrConfig) -> Emnr {
+    /// `rate`: sample rate. `process` takes any number of samples.
+    pub fn new(rate: f64, cfg: EmnrConfig) -> Emnr {
+        Self::with_core_block(rate, CORE_BLOCK, cfg)
+    }
+
+    /// The core with a given block size (a power of two dividing 1024).
+    fn with_core_block(rate: f64, bsize: usize, cfg: EmnrConfig) -> Emnr {
+        assert!(bsize.is_power_of_two() && 1024 % bsize == 0, "NR2 core block size {bsize}");
         let fsize = 4096;
         let ovrlp = 4;
         let incr = fsize / ovrlp;
@@ -461,6 +476,9 @@ impl Emnr {
             ae_zeta_thresh: 0.75,
             ae_psi: 20.0,
             nmask: vec![0.0; msize],
+            pending: Vec::with_capacity(bsize),
+            // Enough output in hand that a sample can always be returned.
+            ready: std::iter::repeat_n(0.0, bsize - 1).collect(),
         }
     }
 
@@ -472,14 +490,30 @@ impl Emnr {
         self.cfg = cfg;
     }
 
-    /// Delay through the filter, samples.
+    /// Delay through the filter, samples: the core's (frame size minus its
+    /// block size) plus the adapter's.
     pub fn latency(&self) -> usize {
-        self.fsize - self.incr
+        (self.fsize - self.bsize) + (self.bsize - 1)
     }
 
-    /// Processes exactly `bsize` samples in place.
+    /// Processes any number of samples in place.
     pub fn process(&mut self, samples: &mut [f32]) {
-        assert_eq!(samples.len(), self.bsize, "NR2 block size");
+        for s in samples.iter_mut() {
+            self.pending.push(*s);
+            if self.pending.len() == self.bsize {
+                let mut block = std::mem::take(&mut self.pending);
+                self.process_block(&mut block);
+                self.ready.extend(block.iter().copied());
+                block.clear();
+                self.pending = block;
+            }
+            *s = self.ready.pop_front().unwrap_or(0.0);
+        }
+    }
+
+    /// The WDSP core: exactly `bsize` samples in place.
+    fn process_block(&mut self, samples: &mut [f32]) {
+        debug_assert_eq!(samples.len(), self.bsize, "NR2 block size");
         let iasize = self.inaccum.len();
         let oasize = self.outaccum.len();
         for &s in samples.iter() {
@@ -842,7 +876,7 @@ mod tests {
         for gain_method in 0..=2 {
             for npe_method in 0..=2 {
                 let cfg = EmnrConfig { gain_method, npe_method, ae_run: true };
-                let mut nr = Emnr::new(fs, block, cfg);
+                let mut nr = Emnr::new(fs, cfg);
                 let lat = nr.latency();
                 let mut x: Vec<f32> = speech.iter().zip(&hiss).map(|(a, b)| a + b).collect();
                 for chunk in x.chunks_mut(block) {
@@ -879,6 +913,36 @@ mod tests {
         let _ = power(&hiss);
     }
 
+    /// Clean speech must come through intact, whatever block sizes the
+    /// caller uses, delayed by exactly `latency()`. (With 480-sample blocks
+    /// fed straight to the core, pieces of the output were dropped and
+    /// repeated every few frames.)
+    #[test]
+    fn clean_speech_passes_intact_with_any_block_size() {
+        let fs = 48_000.0;
+        let n = 48_000 * 4;
+        let (speech, active) = speechlike(fs, n, 5);
+        // A trace of noise so the estimator has something to track.
+        let x: Vec<f32> = speech.iter().zip(noise(n, 1e-4, 2)).map(|(a, b)| a + b).collect();
+        for block in [480, 256, 100, 333, 1024] {
+            let mut nr = Emnr::new(fs, EmnrConfig::default());
+            let lat = nr.latency();
+            let mut y = x.clone();
+            for chunk in y.chunks_mut(block) {
+                nr.process(chunk);
+            }
+            let (mut sig, mut err) = (0.0f64, 0.0f64);
+            for i in n / 2..n - lat {
+                if active[i] {
+                    sig += f64::from(x[i]).powi(2);
+                    err += f64::from(y[i + lat] - x[i]).powi(2);
+                }
+            }
+            let sdr = 10.0 * (sig / err).log10();
+            assert!(sdr > 20.0, "block {block}: speech only {sdr:.1} dB above the distortion");
+        }
+    }
+
     /// Compares the port with WDSP itself, sample by sample. Needs a build
     /// of WDSP's `emnr.c` driven by a small harness (see
     /// `tools/nr2-reference/README.md`); set `NR2_REFERENCE` to its path.
@@ -912,9 +976,11 @@ mod tests {
                         .map(|b| f32::from_le_bytes(*b))
                         .collect();
                     let mut got = x.clone();
-                    let mut nr = Emnr::new(48_000.0, 480, EmnrConfig { gain_method, npe_method, ae_run: ae });
-                    for chunk in got.chunks_mut(480) {
-                        nr.process(chunk);
+                    // The harness runs WDSP on 256-sample blocks too.
+                    let mut nr =
+                        Emnr::with_core_block(48_000.0, 256, EmnrConfig { gain_method, npe_method, ae_run: ae });
+                    for chunk in got.chunks_mut(256) {
+                        nr.process_block(chunk);
                     }
                     let err: f64 = got.iter().zip(&want).map(|(a, b)| f64::from(a - b).powi(2)).sum();
                     let sig: f64 = want.iter().map(|b| f64::from(*b).powi(2)).sum();

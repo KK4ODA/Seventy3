@@ -41,6 +41,27 @@ pub struct AudioSettings {
     pub volume: f32,
     pub mute_on_tx: bool,
     pub dsp: DspSettings,
+    /// Which revision of the DSP defaults these settings have seen; see
+    /// `migrate`. Missing (settings from 0.2.0) reads as 0, not as the
+    /// current revision.
+    #[serde(default)]
+    pub defaults_rev: u32,
+}
+
+/// Bump when a default changes in a way saved settings should pick up.
+const DEFAULTS_REV: u32 = 1;
+
+impl AudioSettings {
+    /// Brings settings saved by an older version up to date, once.
+    pub fn migrate(&mut self) {
+        if self.defaults_rev < 1 {
+            // 0.2.1: the rig's AGC is upstream, so NR2 tracks noise with
+            // MMSE and Seventy3's own AGC is off.
+            self.dsp.nr2.npe_method = 1;
+            self.dsp.agc = false;
+        }
+        self.defaults_rev = DEFAULTS_REV;
+    }
 }
 
 impl Default for AudioSettings {
@@ -52,6 +73,7 @@ impl Default for AudioSettings {
             volume: 0.6,
             mute_on_tx: true,
             dsp: DspSettings::default(),
+            defaults_rev: DEFAULTS_REV,
         }
     }
 }
@@ -752,6 +774,25 @@ mod tests {
             }
             assert!(worst < 0.005, "buffer wandered {worst:.4} s from target ({mismatch})");
         }
+    }
+
+    #[test]
+    fn old_settings_switch_to_the_new_defaults_once() {
+        // As 0.2.0 saved them: no revision, Thetis's estimator, AGC on.
+        let json = r#"{"enabled":true,"volume":0.5,"dsp":{"nr":"Nr2","agc":true,"nr2":{"npe_method":0}}}"#;
+        let mut a: AudioSettings = serde_json::from_str(json).unwrap();
+        a.migrate();
+        assert_eq!((a.dsp.nr2.npe_method, a.dsp.agc, a.volume), (1, false, 0.5));
+        // A choice made after that sticks.
+        a.dsp.nr2.npe_method = 0;
+        a.dsp.agc = true;
+        let mut b: AudioSettings = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        b.migrate();
+        assert_eq!((b.dsp.nr2.npe_method, b.dsp.agc), (0, true));
+        // Fresh settings need nothing.
+        let mut c = AudioSettings::default();
+        c.migrate();
+        assert_eq!(c, AudioSettings::default());
     }
 
     #[test]

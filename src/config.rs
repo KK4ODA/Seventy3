@@ -214,8 +214,11 @@ impl Settings {
             return Settings::default();
         };
         match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str(&text) {
-                Ok(s) => s,
+            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+                Ok(mut s) => {
+                    s.audio.migrate();
+                    s
+                }
                 Err(e) => {
                     log::warn!("{}: {e}; starting from defaults", path.display());
                     let _ = std::fs::rename(&path, path.with_extension("json.bad"));

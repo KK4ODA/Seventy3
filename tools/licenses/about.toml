@@ -1,0 +1,35 @@
+# cargo-about configuration: the licence notices of the Rust crates built
+# into seventy3.exe. Regenerate with tools/licenses/generate.sh.
+
+# Licences we accept, in order of preference: for a crate offered under a
+# choice of licences ("MIT OR Apache-2.0"), the first one listed here is used.
+# A dependency under anything else fails the generation (and CI).
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CC0-1.0",
+    "MIT-0",
+    "0BSD",
+    "MPL-2.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "LicenseRef-UFL-1.0",
+    "CDLA-Permissive-2.0",
+]
+
+# Seventy3 itself (publish = false) is covered by LICENSE.
+private = { ignore = true }
+
+# Only what ends up in the Windows release build.
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# generate.sh runs offline, so the output depends only on Cargo.lock and the
+# crates' own files, and CI can check it is up to date.

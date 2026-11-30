@@ -65,9 +65,14 @@ pub struct Nr2Settings {
 }
 
 impl Default for Nr2Settings {
+    /// Thetis's defaults, except the noise estimator: the TS-480's audio has
+    /// been through the rig's AGC, so its noise floor dips while someone
+    /// talks and recovers after. MMSE follows that; minimum statistics
+    /// (Thetis's default, made for audio before any AGC) lags it, leaving
+    /// the noise in pauses and a warble after each sentence.
     fn default() -> Self {
         let d = EmnrConfig::default();
-        Nr2Settings { gain_method: d.gain_method, npe_method: d.npe_method, ae_filter: d.ae_run }
+        Nr2Settings { gain_method: d.gain_method, npe_method: 1, ae_filter: d.ae_run }
     }
 }
 
@@ -94,7 +99,9 @@ impl Default for DspSettings {
             anf: false,
             nb: false,
             nb_threshold: 8.0,
-            agc: true,
+            // The rig's AGC already levels the audio; a second one on top
+            // pumps the noise up in every pause.
+            agc: false,
             filter: true,
             low_cut_hz: 150.0,
             high_cut_hz: 3000.0,
@@ -127,7 +134,6 @@ fn make_nr(cfg: &DspSettings) -> Nr {
         NrMode::Nr1 => Nr::Nr1(Box::new(Lms::nr1())),
         NrMode::Nr2 => Nr::Nr2(Box::new(Emnr::new(
             f64::from(RATE),
-            BLOCK,
             EmnrConfig { gain_method: cfg.nr2.gain_method, npe_method: cfg.nr2.npe_method, ae_run: cfg.nr2.ae_filter },
         ))),
         NrMode::Nr3 => Nr::Nr3(Box::default()),

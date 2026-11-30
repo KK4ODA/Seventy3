@@ -1,6 +1,6 @@
 [package]
 name = "seventy3"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Panadapter, waterfall and CAT control for the Kenwood TS-480, fed by an RTL-SDR on the rig's first IF"
@@ -35,7 +35,8 @@ sha2 = "0.11"
 base64 = "0.23"
 getrandom = "0.4"
 cpal = "0.18"
-nnnoiseless = "0.5"
+# Library only: the default features add its command-line tool (clap, hound).
+nnnoiseless = { version = "0.5", default-features = false }
 ringbuf = "0.4"
 
 [profile.dev]

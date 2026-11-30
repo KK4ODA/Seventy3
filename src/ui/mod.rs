@@ -950,6 +950,31 @@ impl App {
                     vfo::status_dot(ui, color, RichText::new(text).small());
                 }
             }
+            // Until "Calibrate all modes" has run, the TS-480's per-mode
+            // oscillator shift isn't known, and in LSB (say) the stations
+            // appear a passband away from where the rig hears them.
+            let uncalibrated = !self.settings.demo
+                && rig.connected
+                && self.calibration.is_none()
+                && self.settings.sdr.if_map.mode_corrections == crate::dsp::ifmap::ModeCorrections::default();
+            if let Some(mode) = rig.mode.filter(|m| uncalibrated && !matches!(m, Mode::Am | Mode::Fm)) {
+                ui.separator();
+                let link = ui
+                    .link(
+                        RichText::new(format!("{} not lined up yet: Calibrate all modes", mode.label()))
+                            .small()
+                            .color(theme::WARN),
+                    )
+                    .on_hover_text(
+                        "The TS-480 moves its oscillator for each mode. Until that is measured, signals in \
+                         this mode can appear beside the passband instead of in it. Needs a steady carrier \
+                         on a known frequency, such as WWV or CHU.",
+                    );
+                if link.clicked() {
+                    let khz = format!("{:.3}", rig.freq_hz as f64 / 1000.0);
+                    self.calibration = Some(Calibration { known_khz: khz, run: None });
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(theme::TEXT_FAINT));
                 ui.label(RichText::new(format!("{} fps", self.frames_this_sec.2)).small().color(theme::TEXT_DIM));
