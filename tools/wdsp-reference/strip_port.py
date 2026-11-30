@@ -2,7 +2,7 @@ import sys
 src = open(sys.argv[1], encoding="latin-1").read().split("\n")
 out, i = [], 0
 while i < len(src):
-    if src[i].strip() == "PORT":
+    if src[i].strip() == "PORT" or src[i].strip().startswith("PORT "):
         # skip the function that follows: up to the brace that closes it
         i += 1
         depth, started = 0, False

@@ -4,6 +4,28 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.2.2] - 2026-11-30
+
+Every receive-audio processor is now checked with real speech: clean speech
+must come through intact, with the delay the processor reports, and noisy
+speech must come out cleaner. That turned up two more faults.
+
+### Fixed
+
+- NR3 clipped the start of every word. Its input levelling (copied from
+  Thetis's optional AGC mode) raised the gain quickly in each pause and
+  lowered it slowly, so each new word went far past full scale. NR3 now uses
+  a fixed gain, as Thetis does by default; RNNoise works across the whole
+  range of input levels. Its delay is also reported correctly (20 ms, not
+  10).
+- The noise blanker cut up voiced speech: a voice is a train of glottal
+  pulses, each well above the average, and the blanker took them for
+  clicks. It now only blanks bursts with nothing else around them for
+  13 ms, which leaves speech alone and still removes isolated clicks
+  (fences, static crashes). It adds about 20 ms of delay while on.
+- NR1 and the auto-notch were checked against WDSP's own code and match it
+  sample for sample; NR4 needed no change.
+
 ## [0.2.1] - 2026-11-30
 
 ### Fixed

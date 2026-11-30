@@ -945,7 +945,7 @@ mod tests {
 
     /// Compares the port with WDSP itself, sample by sample. Needs a build
     /// of WDSP's `emnr.c` driven by a small harness (see
-    /// `tools/nr2-reference/README.md`); set `NR2_REFERENCE` to its path.
+    /// `tools/wdsp-reference/README.md`); set `NR2_REFERENCE` to its path.
     #[test]
     #[ignore = "needs the WDSP reference harness"]
     fn matches_wdsp() {

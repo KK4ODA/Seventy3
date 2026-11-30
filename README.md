@@ -163,7 +163,8 @@ samples are resampled to 48 kHz and processed in 10 ms blocks (noise
 blanker → band-pass → auto-notch → NR → AGC), then resampled to the output
 card's rate. A slow control loop trims that resampler so the two cards'
 clocks can't drift the delay or starve the output. NR2 is a port of WDSP's
-`emnr.c`; `tools/nr2-reference/` builds the original C and compares the two.
+`emnr.c`, NR1 and the auto-notch of `anr.c` and `anf.c`; `tools/wdsp-reference/`
+builds the original C and compares them sample by sample.
 
 The rig thread (`src/rig/`) polls `IF;` ten times a second, coalesces rapid
 tuning commands, and owns the transmit safety rules. The demo uses the same

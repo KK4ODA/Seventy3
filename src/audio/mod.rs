@@ -5,6 +5,8 @@ pub mod blocks;
 pub mod chain;
 pub mod emnr;
 pub mod engine;
+#[cfg(test)]
+mod fidelity;
 pub mod lms;
 pub mod nr3;
 pub mod nr4;
