@@ -14,6 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::rig::protocol::Mode;
+
 /// Nominal first IF of the TS-480.
 pub const TS480_FIRST_IF_HZ: f64 = 73_095_000.0;
 
@@ -25,11 +27,59 @@ pub struct IfMap {
     pub if_center_hz: f64,
     /// The IF spectrum is mirrored (high-side first LO). True for the TS-480.
     pub inverted: bool,
+    /// Per-mode display corrections. The TS-480 moves its first oscillator
+    /// by a different amount in each mode (to centre the sideband in its IF
+    /// filter), so the same RF lands at different IF frequencies per mode.
+    /// `if_center_hz` is right for AM; these are added for the other modes.
+    pub mode_corrections: ModeCorrections,
 }
 
 impl Default for IfMap {
     fn default() -> Self {
-        IfMap { if_center_hz: TS480_FIRST_IF_HZ, inverted: true }
+        IfMap { if_center_hz: TS480_FIRST_IF_HZ, inverted: true, mode_corrections: ModeCorrections::default() }
+    }
+}
+
+/// RF correction, in Hz, added to everything displayed while the rig is in
+/// each mode. Measured by "Calibrate all modes"; AM is the reference (0).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModeCorrections {
+    pub lsb: f64,
+    pub usb: f64,
+    pub cw: f64,
+    pub cw_r: f64,
+    pub fsk: f64,
+    pub fsk_r: f64,
+    pub am: f64,
+    pub fm: f64,
+}
+
+impl ModeCorrections {
+    pub fn get(&self, mode: Mode) -> f64 {
+        match mode {
+            Mode::Lsb => self.lsb,
+            Mode::Usb => self.usb,
+            Mode::Cw => self.cw,
+            Mode::CwR => self.cw_r,
+            Mode::Fsk => self.fsk,
+            Mode::FskR => self.fsk_r,
+            Mode::Am => self.am,
+            Mode::Fm => self.fm,
+        }
+    }
+
+    pub fn set(&mut self, mode: Mode, hz: f64) {
+        *match mode {
+            Mode::Lsb => &mut self.lsb,
+            Mode::Usb => &mut self.usb,
+            Mode::Cw => &mut self.cw,
+            Mode::CwR => &mut self.cw_r,
+            Mode::Fsk => &mut self.fsk,
+            Mode::FskR => &mut self.fsk_r,
+            Mode::Am => &mut self.am,
+            Mode::Fm => &mut self.fm,
+        } = hz;
     }
 }
 
@@ -51,6 +101,11 @@ impl IfMap {
     /// Returns the map corrected so that a carrier currently displayed at
     /// `displayed_rf_hz` is shown at its true frequency `true_rf_hz`.
     /// Independent of the dial frequency.
+    /// RF correction for the display while the rig is in `mode` (0 if unknown).
+    pub fn correction(&self, mode: Option<Mode>) -> f64 {
+        mode.map_or(0.0, |m| self.mode_corrections.get(m))
+    }
+
     pub fn calibrated(&self, displayed_rf_hz: f64, true_rf_hz: f64) -> IfMap {
         IfMap { if_center_hz: self.if_center_hz + self.sign() * (displayed_rf_hz - true_rf_hz), ..*self }
     }
@@ -79,7 +134,7 @@ mod tests {
     #[test]
     fn round_trips() {
         for inverted in [true, false] {
-            let m = IfMap { if_center_hz: 73_093_812.5, inverted };
+            let m = IfMap { if_center_hz: 73_093_812.5, inverted, ..IfMap::default() };
             let rf = 21_312_345.0;
             let iff = m.if_from_rf(21_300_000.0, rf);
             assert!((m.rf_from_if(21_300_000.0, iff) - rf).abs() < 1e-6);
@@ -90,8 +145,8 @@ mod tests {
     fn calibration_moves_the_carrier_to_its_true_frequency() {
         for inverted in [true, false] {
             // The real IF centre is 1.7 kHz off what we assume.
-            let truth = IfMap { if_center_hz: TS480_FIRST_IF_HZ + 1_700.0, inverted };
-            let assumed = IfMap { if_center_hz: TS480_FIRST_IF_HZ, inverted };
+            let truth = IfMap { if_center_hz: TS480_FIRST_IF_HZ + 1_700.0, inverted, ..IfMap::default() };
+            let assumed = IfMap { if_center_hz: TS480_FIRST_IF_HZ, inverted, ..IfMap::default() };
             let dial = 10_000_000.0;
             let carrier = 10_000_000.0; // WWV
             let if_seen = truth.if_from_rf(dial, carrier);

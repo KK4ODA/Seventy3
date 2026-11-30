@@ -70,6 +70,10 @@ pub struct RigState {
     pub ptt_since: Option<Instant>,
     /// The transmit timeout unkeyed the rig. Cleared by the next PTT.
     pub tx_timed_out: bool,
+    /// A tune carrier is on the air (or about to be).
+    pub tuning: bool,
+    /// Why the last tune didn't happen, if it didn't.
+    pub tune_error: Option<String>,
     pub high_cut: Option<u8>,
     pub low_cut: Option<u8>,
     pub power_w: Option<u16>,
@@ -88,6 +92,16 @@ pub enum RigCommand {
     SetFreq(u64),
     SetMode(Mode),
     Ptt(bool),
+    /// Key a steady low-power carrier for an antenna tuner: switch to
+    /// `mode`, drop to `power_w`, transmit for at most `duration`, then put
+    /// the power and mode back.
+    Tune {
+        power_w: u16,
+        mode: Mode,
+        duration: Duration,
+    },
+    /// End a tune early (also restores power and mode).
+    TuneStop,
     Shutdown,
 }
 
@@ -130,6 +144,14 @@ impl RigHandle {
 
     pub fn ptt(&self, on: bool) {
         self.send(RigCommand::Ptt(on));
+    }
+
+    pub fn tune(&self, power_w: u16, mode: Mode, duration: Duration) {
+        self.send(RigCommand::Tune { power_w, mode, duration });
+    }
+
+    pub fn tune_stop(&self) {
+        self.send(RigCommand::TuneStop);
     }
 }
 
@@ -251,7 +273,27 @@ struct Session<'a> {
     tx0_probe: Option<Instant>,
     ptt: bool,
     ptt_since: Option<Instant>,
+    tune: Option<TuneJob>,
 }
+
+/// A tune in progress.
+struct TuneJob {
+    power_w: u16,
+    restore_mode: Option<Mode>,
+    restore_power: Option<u16>,
+    duration: Duration,
+    phase: TunePhase,
+}
+
+enum TunePhase {
+    /// Asked the rig for its power setting (to restore later).
+    AwaitPower(Instant),
+    /// Carrier on the air until this time.
+    Keyed(Instant),
+}
+
+/// Give up on a tune if the rig doesn't report its power within this time.
+const TUNE_POWER_WAIT: Duration = Duration::from_millis(1500);
 
 impl<'a> Session<'a> {
     fn new(port: Box<dyn Transport>, state: &'a Mutex<RigState>, options: &'a RigOptions, notify: &'a Notify) -> Self {
@@ -272,6 +314,7 @@ impl<'a> Session<'a> {
             tx0_probe: None,
             ptt: false,
             ptt_since: None,
+            tune: None,
         }
     }
 
@@ -290,11 +333,16 @@ impl<'a> Session<'a> {
             let mut freq = None;
             let mut mode = None;
             let mut ptt = None;
+            let mut tune = None;
+            let mut tune_stop = false;
             loop {
                 match rx.try_recv() {
                     Ok(RigCommand::SetFreq(hz)) => freq = Some(hz),
                     Ok(RigCommand::SetMode(m)) => mode = Some(m),
+                    Ok(RigCommand::Ptt(false)) if self.tune.is_some() => tune_stop = true,
                     Ok(RigCommand::Ptt(on)) => ptt = Some(on),
+                    Ok(RigCommand::Tune { power_w, mode, duration }) => tune = Some((power_w, mode, duration)),
+                    Ok(RigCommand::TuneStop) => tune_stop = true,
                     Ok(RigCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
                         self.unkey_for_exit();
                         return Exit::Shutdown;
@@ -303,10 +351,12 @@ impl<'a> Session<'a> {
                 }
             }
             let result = self
-                .apply_ptt(ptt)
-                .and_then(|_| self.apply_mode(mode))
+                .apply_tune(tune, tune_stop)
+                .and_then(|_| if self.tune.is_some() { Ok(()) } else { self.apply_ptt(ptt) })
+                .and_then(|_| if self.tune.is_some() { Ok(()) } else { self.apply_mode(mode) })
                 .and_then(|_| self.apply_freq(freq))
                 .and_then(|_| self.check_tx_timeout())
+                .and_then(|_| self.check_tune())
                 .and_then(|_| self.poll());
             if let Err(e) = result {
                 return Exit::Lost(e);
@@ -396,6 +446,84 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Starts or stops a tune.
+    fn apply_tune(&mut self, start: Option<(u16, Mode, Duration)>, stop: bool) -> io::Result<()> {
+        if stop && self.tune.is_some() {
+            return self.finish_tune();
+        }
+        let Some((power_w, mode, duration)) = start else { return Ok(()) };
+        if self.tune.is_some() || self.ptt {
+            return Ok(());
+        }
+        let restore_mode = lock(self.state).mode;
+        if restore_mode != Some(mode) {
+            self.apply_mode(Some(mode))?;
+        }
+        // AM carrier power tops out at 25 W on the TS-480.
+        let power_w = if mode == Mode::Am { power_w.min(25) } else { power_w }.max(5);
+        self.tune = Some(TuneJob {
+            power_w,
+            restore_mode,
+            restore_power: None,
+            duration,
+            phase: TunePhase::AwaitPower(Instant::now()),
+        });
+        {
+            let mut s = lock(self.state);
+            s.tuning = true;
+            s.tune_error = None;
+        }
+        (self.notify)();
+        // The answer (Answer::Power) moves the tune on to keying.
+        self.write(cmd::READ_POWER)
+    }
+
+    /// Called when the rig reports its power while a tune waits for it.
+    fn tune_got_power(&mut self, watts: u16) -> io::Result<()> {
+        let Some(job) = &mut self.tune else { return Ok(()) };
+        if !matches!(job.phase, TunePhase::AwaitPower(_)) {
+            return Ok(());
+        }
+        job.restore_power = Some(watts);
+        let (power, duration) = (job.power_w, job.duration);
+        job.phase = TunePhase::Keyed(Instant::now() + duration);
+        self.write(&cmd::set_power(power))?;
+        log::info!("Tune: {power} W carrier for up to {duration:?}");
+        self.apply_ptt(Some(true))
+    }
+
+    fn check_tune(&mut self) -> io::Result<()> {
+        let Some(job) = &self.tune else { return Ok(()) };
+        match job.phase {
+            TunePhase::AwaitPower(since) if since.elapsed() > TUNE_POWER_WAIT => {
+                log::warn!("Tune cancelled: the rig didn't report its power");
+                self.finish_tune()?;
+                lock(self.state).tune_error = Some("The rig didn't report its power; tune cancelled".into());
+                (self.notify)();
+                Ok(())
+            }
+            TunePhase::Keyed(until) if Instant::now() >= until => self.finish_tune(),
+            _ => Ok(()),
+        }
+    }
+
+    /// Unkeys, then puts the power and mode back as they were.
+    fn finish_tune(&mut self) -> io::Result<()> {
+        let Some(job) = self.tune.take() else { return Ok(()) };
+        if self.ptt {
+            self.apply_ptt(Some(false))?;
+        }
+        if let Some(w) = job.restore_power {
+            self.write(&cmd::set_power(w))?;
+        }
+        if let Some(m) = job.restore_mode {
+            self.apply_mode(Some(m))?;
+        }
+        lock(self.state).tuning = false;
+        (self.notify)();
+        Ok(())
+    }
+
     fn check_tx_timeout(&mut self) -> io::Result<()> {
         let (Some(limit), Some(since)) = (self.options.tx_timeout, self.ptt_since) else {
             return Ok(());
@@ -404,7 +532,11 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         log::warn!("Transmit timeout after {limit:?}; unkeying");
-        self.apply_ptt(Some(false))?;
+        if self.tune.is_some() {
+            self.finish_tune()?;
+        } else {
+            self.apply_ptt(Some(false))?;
+        }
         lock(self.state).tx_timed_out = true;
         (self.notify)();
         Ok(())
@@ -520,7 +652,17 @@ impl<'a> Session<'a> {
             }
             Answer::HighCut(i) => s.high_cut = Some(i),
             Answer::LowCut(i) => s.low_cut = Some(i),
-            Answer::Power(w) => s.power_w = Some(w),
+            Answer::Power(w) => {
+                s.power_w = Some(w);
+                if self.tune.is_some() {
+                    drop(s);
+                    if let Err(e) = self.tune_got_power(w) {
+                        log::warn!("Tune: {e}");
+                    }
+                    (self.notify)();
+                    return;
+                }
+            }
             Answer::Rejected => {
                 let last = self.last_written.as_ref().map(|(c, _)| c.as_str());
                 if self.tx0_probe.take().is_some() {
@@ -544,6 +686,10 @@ impl<'a> Session<'a> {
 
     /// Best effort: never leave the rig keyed when Seventy3 stops.
     fn unkey_for_exit(&mut self) {
+        if self.tune.is_some() {
+            // Unkeys and restores power and mode.
+            let _ = self.finish_tune();
+        }
         let keyed = self.ptt || lock(self.state).ptt_engaged;
         if keyed {
             log::info!("Unkeying before exit");
@@ -661,6 +807,64 @@ mod tests {
         wait_for("tx via TX;", || shared.transmitting.load(Ordering::Relaxed));
         rig.ptt(false);
         wait_for("rx", || !shared.transmitting.load(Ordering::Relaxed));
+    }
+
+    fn sim_mode(shared: &SimShared) -> Mode {
+        shared.mode()
+    }
+
+    #[test]
+    fn tune_keys_low_power_carrier_then_restores() {
+        let (rig, shared) = sim_handle(fast());
+        wait_for("connect", || rig.state().connected && rig.state().mode == Some(Mode::Usb));
+        rig.tune(20, Mode::Am, Duration::from_millis(400));
+        wait_for("keyed", || shared.transmitting.load(Ordering::Relaxed));
+        assert_eq!(sim_mode(&shared), Mode::Am);
+        assert_eq!(shared.power_w.load(Ordering::Relaxed), 20);
+        assert!(rig.state().tuning);
+        // It ends by itself and puts everything back.
+        wait_for("unkeyed", || !shared.transmitting.load(Ordering::Relaxed));
+        wait_for("restored", || sim_mode(&shared) == Mode::Usb && shared.power_w.load(Ordering::Relaxed) == 100);
+        wait_for("state", || !rig.state().tuning);
+    }
+
+    #[test]
+    fn tune_stops_early_on_request_or_esc() {
+        for stop_with_ptt in [false, true] {
+            let (rig, shared) = sim_handle(fast());
+            wait_for("connect", || rig.state().connected && rig.state().mode == Some(Mode::Usb));
+            rig.tune(20, Mode::Am, Duration::from_secs(30));
+            wait_for("keyed", || shared.transmitting.load(Ordering::Relaxed));
+            if stop_with_ptt {
+                rig.ptt(false); // what Esc sends
+            } else {
+                rig.tune_stop();
+            }
+            wait_for("unkeyed", || !shared.transmitting.load(Ordering::Relaxed));
+            wait_for("restored", || sim_mode(&shared) == Mode::Usb && shared.power_w.load(Ordering::Relaxed) == 100);
+        }
+    }
+
+    #[test]
+    fn quitting_mid_tune_unkeys_and_restores() {
+        let (rig, shared) = sim_handle(fast());
+        wait_for("connect", || rig.state().connected && rig.state().mode == Some(Mode::Usb));
+        rig.tune(20, Mode::Fm, Duration::from_secs(30));
+        wait_for("keyed", || shared.transmitting.load(Ordering::Relaxed));
+        drop(rig);
+        assert!(!shared.transmitting.load(Ordering::Relaxed));
+        assert_eq!(sim_mode(&shared), Mode::Usb);
+        assert_eq!(shared.power_w.load(Ordering::Relaxed), 100);
+    }
+
+    #[test]
+    fn tune_power_is_capped_in_am() {
+        let (rig, shared) = sim_handle(fast());
+        wait_for("connect", || rig.state().connected);
+        rig.tune(50, Mode::Am, Duration::from_millis(300));
+        wait_for("keyed", || shared.transmitting.load(Ordering::Relaxed));
+        assert_eq!(shared.power_w.load(Ordering::Relaxed), 25);
+        wait_for("done", || !rig.state().tuning);
     }
 
     #[test]

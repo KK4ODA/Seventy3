@@ -15,8 +15,8 @@ use rustfft::{Fft, FftPlanner};
 use super::Complex32;
 use super::filters::{DcBlocker, Decimator, Shifter};
 
-/// Deepest zoom offered: decimation by 2^6 = 64.
-pub const MAX_ZOOM: u32 = 6;
+/// Deepest zoom offered: decimation by 2^8 = 256 (7.5 kHz at 2.4 MS/s).
+pub const MAX_ZOOM: u32 = 8;
 
 /// Fraction of each band shown. The outer edges are lost to filter roll-off
 /// (the RTL-SDR's own at zoom 0, the halfband stages above that).
@@ -55,9 +55,10 @@ impl ChainConfig {
     /// FFT length: as fine as possible while each FFT covers at most ~80 ms,
     /// so the waterfall still moves smoothly.
     pub fn fft_size(&self) -> usize {
+        // At least 2048 points, so the deepest zooms resolve a few Hz.
         let target = (self.decimated_rate() * 0.08) as usize;
         let pow2 = if target < 2 { 2 } else { 1usize << (usize::BITS - 1 - target.leading_zeros()) };
-        pow2.clamp(1024, 8192)
+        pow2.clamp(2048, 8192)
     }
 
     pub fn bin_hz(&self) -> f64 {
@@ -138,7 +139,10 @@ impl SpectrumChain {
             window,
             norm: 1.0 / (wsum * wsum),
             n,
-            hop: n / 2,
+            // One FFT per frame when frames come faster than half an FFT
+            // (deep zoom: more overlap keeps the waterfall moving), otherwise
+            // 50 % overlap and several FFTs averaged per frame.
+            hop: frame_interval.clamp(n / 8, n / 2),
             pending: Vec::with_capacity(2 * n),
             work: vec![Complex32::default(); n],
             fft_scratch: vec![Complex32::default(); scratch_len],
@@ -346,5 +350,20 @@ mod tests {
         let frames = run(cfg(0, true), input);
         // One second of input at 25 frames per second.
         assert!((22..=27).contains(&frames.len()), "{} frames", frames.len());
+    }
+
+    #[test]
+    fn deep_zoom_keeps_the_frame_rate_and_resolves_hz() {
+        let map = IfMap::default();
+        let fs = 2_400_000.0;
+        let c = cfg(MAX_ZOOM, true);
+        assert!((2.0 * c.half_span_hz() - 7_500.0).abs() < 1.0, "span {}", 2.0 * c.half_span_hz());
+        assert!(c.bin_hz() < 5.0, "bin {} Hz", c.bin_hz());
+        // Two seconds at 25 fps: overlap rises so lines keep coming.
+        let input = if_samples(&map, 14e6, 14e6 + 500.0, map.if_center_hz + 150e3, fs, 4_800_000, 0.1);
+        let frames = run(c, input);
+        assert!((40..=52).contains(&frames.len()), "{} frames", frames.len());
+        let (f, _) = peak(frames.last().unwrap());
+        assert!((f - 500.0).abs() < 6.0, "peak at {f}");
     }
 }

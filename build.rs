@@ -1,0 +1,74 @@
+//! Compiles the vendored libspecbleach (NR4) and Seventy3's small C shim.
+
+use std::path::{Path, PathBuf};
+
+fn c_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            c_files(&p, out);
+        } else if p.extension().is_some_and(|e| e == "c") {
+            out.push(p);
+        }
+    }
+}
+
+fn main() {
+    let root = Path::new("third_party/libspecbleach");
+    println!("cargo:rerun-if-changed=third_party/libspecbleach");
+    println!("cargo:rerun-if-changed=src/audio/nr4_shim.c");
+
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let msvc = target.contains("msvc");
+    let x86 = target.starts_with("x86_64") || target.starts_with("i686") || target.starts_with("i586");
+
+    let mut files = Vec::new();
+    c_files(&root.join("src"), &mut files);
+    // The AVX kernel needs its own compiler flags (below).
+    let avx_file = root.join("src/shared/denoiser_logic/processing/nlm_filter_avx.c");
+    files.retain(|f| f != &avx_file);
+    files.push(root.join("thirdparty/pffft/src/pffft.c"));
+    files.push(root.join("thirdparty/pffft/src/pffft_common.c"));
+    files.push(PathBuf::from("src/audio/nr4_shim.c"));
+
+    let configure = |b: &mut cc::Build| {
+        b.include(root.join("include"))
+            .include(root.join("src"))
+            .include(root.join("thirdparty/pffft/include"))
+            .include(root.join("thirdparty/pffft/src"))
+            .define("SPECBLEACH_STATIC", None)
+            .define("PFFFT_STATIC_DEFINE", None)
+            .warnings(false)
+            // Vendored code: don't relay its notes (PFFFT announces its
+            // SIMD flavour with #pragma message) as cargo warnings.
+            .cargo_warnings(false)
+            // Real-time audio: optimise even in debug builds.
+            .opt_level(2);
+        if msvc {
+            b.flag("/std:c17").flag("/experimental:c11atomics");
+        } else {
+            b.flag("-std=gnu17");
+        }
+    };
+
+    let mut lib = cc::Build::new();
+    configure(&mut lib);
+    lib.files(&files);
+    lib.compile("specbleach");
+
+    // GCC/Clang builds dispatch to the AVX kernel at run time when the CPU
+    // has AVX; MSVC builds use the generic path only.
+    if !msvc && x86 {
+        let mut avx = cc::Build::new();
+        configure(&mut avx);
+        avx.file(&avx_file).flag("-mavx");
+        avx.compile("specbleach_avx");
+    }
+
+    if !target.contains("windows") {
+        println!("cargo:rustc-link-lib=pthread");
+        println!("cargo:rustc-link-lib=m");
+    }
+}

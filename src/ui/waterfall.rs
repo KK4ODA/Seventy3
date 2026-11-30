@@ -94,7 +94,9 @@ impl Waterfall {
         }
     }
 
-    pub fn push(&mut self, db: &[f32], dial_hz: f64, transmitting: bool) {
+    /// Adds a line. `rf_ref_hz` is the RF frequency that offset 0 of the
+    /// frame corresponds to (the dial, corrected for the mode's IF shift).
+    pub fn push(&mut self, db: &[f32], rf_ref_hz: f64, transmitting: bool) {
         if db.len() != self.width || self.width == 0 {
             return;
         }
@@ -104,7 +106,7 @@ impl Waterfall {
         for (p, &d) in self.pixels[row..row + self.width].iter_mut().zip(db) {
             *p = self.lut.color(d, self.floor, self.range);
         }
-        self.line_dial[self.head] = dial_hz;
+        self.line_dial[self.head] = rf_ref_hz;
         self.line_tx[self.head] = transmitting;
         if !self.all_dirty {
             self.dirty.push(self.head);
@@ -134,16 +136,21 @@ impl Waterfall {
         self.all_dirty = false;
     }
 
-    /// Draws the history into `rect`, newest line at the top. `x_of` maps an
-    /// offset from the *current* dial (Hz) to a screen x coordinate.
-    pub fn paint(&self, painter: &Painter, rect: Rect, dial_hz: f64, x_of: impl Fn(f64) -> f32) {
+    /// Draws the newest `visible_lines` lines into `rect`, newest at the
+    /// top, each `rect.height() / visible_lines` tall. `x_of` maps an offset
+    /// from the *current* dial (Hz) to a screen x coordinate.
+    ///
+    /// Each line is positioned by the RF reference it was pushed with, so
+    /// history stays aligned to RF across tuning and mode changes.
+    pub fn paint(&self, painter: &Painter, rect: Rect, dial_hz: f64, visible_lines: usize, x_of: impl Fn(f64) -> f32) {
         let Some(texture) = &self.texture else { return };
-        let line_h = rect.height() / LINES as f32;
+        let visible = visible_lines.clamp(1, LINES);
+        let line_h = rect.height() / visible as f32;
         let mut mesh = Mesh::with_texture(texture.id());
         let mut tx_marks = Vec::new();
 
         let mut i = 0;
-        while i < LINES {
+        while i < visible {
             let line = (self.head + i) % LINES;
             let dial = self.line_dial[line];
             if dial.is_nan() {
@@ -153,7 +160,7 @@ impl Waterfall {
             // Extend over following lines captured at the same dial
             // frequency, as long as they're contiguous in the texture.
             let mut j = i + 1;
-            while j < LINES {
+            while j < visible {
                 let l = (self.head + j) % LINES;
                 if l == 0 || self.line_dial[l] != dial {
                     break;
@@ -174,7 +181,7 @@ impl Waterfall {
             mesh.add_rect_with_uv(quad, uv, Color32::WHITE);
             i = j;
         }
-        for i in 0..LINES {
+        for i in 0..visible {
             let line = (self.head + i) % LINES;
             if self.line_tx[line] && !self.line_dial[line].is_nan() {
                 tx_marks.push(rect.top() + i as f32 * line_h);

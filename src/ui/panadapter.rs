@@ -37,6 +37,10 @@ pub struct PanInput<'a> {
     pub tuning: &'a TuningSettings,
     /// Shown in the middle when there is nothing to draw yet.
     pub placeholder: Option<String>,
+    /// How many waterfall lines fill the waterfall's height (sets its speed).
+    pub waterfall_lines: usize,
+    /// RF correction for the rig's current mode, added to the trace's axis.
+    pub correction_hz: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,8 +183,12 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
 
     let tr = input.trace;
     if !tr.db.is_empty() {
-        let pts: Vec<Pos2> =
-            tr.db.iter().enumerate().map(|(i, &d)| pos2(x_of(tr.start_hz + i as f64 * tr.col_hz), y_of(d))).collect();
+        let pts: Vec<Pos2> = tr
+            .db
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| pos2(x_of(tr.start_hz + input.correction_hz + i as f64 * tr.col_hz), y_of(d)))
+            .collect();
         // Soft fill under the line.
         let mut mesh = Mesh::default();
         let top = TRACE.gamma_multiply(0.30);
@@ -200,7 +208,7 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
                 .peak
                 .iter()
                 .enumerate()
-                .map(|(i, &d)| pos2(x_of(tr.start_hz + i as f64 * tr.col_hz), y_of(d)))
+                .map(|(i, &d)| pos2(x_of(tr.start_hz + input.correction_hz + i as f64 * tr.col_hz), y_of(d)))
                 .collect();
             painter.add(Shape::line(peak, Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.45))));
         }
@@ -223,7 +231,7 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
 
     // ---- waterfall ----------------------------------------------------------
     painter.rect_filled(wf, CornerRadius::ZERO, Color32::BLACK);
-    input.waterfall.paint(&painter.with_clip_rect(wf), wf, dial, x_of);
+    input.waterfall.paint(&painter.with_clip_rect(wf), wf, dial, input.waterfall_lines, x_of);
     if let Some(pb) = input.passband {
         for x in [x_of(pb.low_hz), x_of(pb.high_hz)] {
             painter.line_segment(
@@ -332,7 +340,7 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
         painter.rect(tag, CornerRadius::same(3), theme::RAISED, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
         painter.galley(tag.min + vec2(5.0, 2.0), galley, theme::TEXT);
         if spec.contains(p) && !tr.db.is_empty() {
-            let i = ((off - tr.start_hz) / tr.col_hz).round();
+            let i = ((off - input.correction_hz - tr.start_hz) / tr.col_hz).round();
             if i >= 0.0 && (i as usize) < tr.db.len() {
                 painter.text(
                     pos2(p.x + 6.0, p.y - 4.0),

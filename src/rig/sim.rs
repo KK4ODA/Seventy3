@@ -6,8 +6,8 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::Transport;
@@ -23,6 +23,11 @@ pub struct SimShared {
     pub low_cut: AtomicU8,
     /// Test hook: answer `TX0;` with `?;` like firmware that lacks it.
     pub reject_tx0: AtomicBool,
+    /// Transmit power setting, watts (`PC`).
+    pub power_w: AtomicU64,
+    /// How far the first IF moves in each mode, Hz, indexed by the mode's
+    /// `MD` digit. Zero in the demo; tests set it to mimic a real TS-480.
+    pub if_shift_hz: Mutex<[f64; 10]>,
 }
 
 impl SimShared {
@@ -35,6 +40,20 @@ impl SimShared {
             high_cut: AtomicU8::new(7),
             low_cut: AtomicU8::new(4),
             reject_tx0: AtomicBool::new(false),
+            power_w: AtomicU64::new(100),
+            if_shift_hz: Mutex::new([0.0; 10]),
+        }
+    }
+
+    /// IF shift for the current mode, Hz.
+    pub fn if_shift(&self) -> f64 {
+        let idx = (self.mode().code() as u8 - b'0') as usize;
+        self.if_shift_hz.lock().map(|t| t[idx]).unwrap_or(0.0)
+    }
+
+    pub fn set_if_shift(&self, mode: Mode, hz: f64) {
+        if let Ok(mut t) = self.if_shift_hz.lock() {
+            t[(mode.code() as u8 - b'0') as usize] = hz;
         }
     }
 
@@ -109,7 +128,14 @@ impl SimRig {
                 let s = format!("SL{:02};", sh.low_cut.load(Ordering::Relaxed));
                 self.reply(&s);
             }
-            ("PC", "") => self.reply("PC100;"),
+            ("PC", "") => {
+                let s = format!("PC{:03};", sh.power_w.load(Ordering::Relaxed));
+                self.reply(&s);
+            }
+            ("PC", digits) => match digits.parse::<u64>() {
+                Ok(w) if digits.len() == 3 && (5..=100).contains(&w) => sh.power_w.store(w, Ordering::Relaxed),
+                _ => self.reply("?;"),
+            },
             _ => self.reply("?;"),
         }
     }

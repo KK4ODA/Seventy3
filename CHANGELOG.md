@@ -4,11 +4,38 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
-## [Unreleased]
+## [0.2.0] - 2026-11-30
+
+Changes from the first tests on a real TS-480.
 
 ### Added
 
+- Receive audio: the rig's audio from a DigiRig (or any USB sound card)
+  through the speakers, with a Thetis-style chain: noise blanker, audio
+  filter, auto-notch, AGC and four noise reducers. NR1 and NR2 are ports of
+  WDSP's LMS and EMNR (NR2 matches the original sample for sample), NR3 is
+  RNNoise, and NR4 is libspecbleach. The speakers mute while transmitting.
+  Toolbar: Audio, volume, NR, ANF, NB; everything else in Settings → Audio.
+- Tune button for external antenna tuners: switches to AM (or FM), drops to
+  20 W (adjustable), sends a carrier for up to 10 s, then restores your power
+  and mode. A second click or Esc stops it.
+- Calibrate all modes: steps the rig through AM, USB, LSB, CW, FM and FSK on
+  a known carrier and corrects each mode's display offset.
+- Fine adjustment of the IF centre: ±1/10/100 Hz buttons in Settings → IF
+  receiver, and the arrow keys while the Calibrate window is open.
+- Two more zoom steps, down to 7.5 kHz (under 5 Hz per bin).
 - Quick Start Guide (PDF) in `docs/`, attached to every release.
+
+### Fixed
+
+- In LSB (and CW), signals were drawn a passband away from where the rig
+  hears them. The TS-480 shifts its first LO by mode; Seventy3 now corrects
+  for it per mode.
+- The waterfall scrolled too slowly: it now shows about 10 seconds at Fast
+  (20 s at Medium, 40 s at Slow).
+- Transmitting overloaded the RTL-SDR: its gain now drops to minimum while
+  transmitting or tuning and comes back on receive, and the overload warning
+  stays hidden meanwhile.
 
 ## [0.1.0] - 2026-11-22
 

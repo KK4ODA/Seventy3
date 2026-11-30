@@ -117,6 +117,23 @@ pub struct BandMemory {
     pub mode: Mode,
 }
 
+/// The Tune button: a low-power carrier for an external antenna tuner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TuneSettings {
+    pub power_w: u16,
+    /// AM or FM: both give a steady carrier with no modulation.
+    pub mode: Mode,
+    /// The carrier stops by itself after this long (or on a second click).
+    pub seconds: u32,
+}
+
+impl Default for TuneSettings {
+    fn default() -> Self {
+        TuneSettings { power_w: 20, mode: Mode::Am, seconds: 10 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
@@ -155,6 +172,8 @@ pub struct Settings {
     pub band_memory: BTreeMap<String, BandMemory>,
     pub spots_panel: bool,
     pub updates: UpdateSettings,
+    pub tune: TuneSettings,
+    pub audio: crate::audio::AudioSettings,
 }
 
 impl Default for Settings {
@@ -173,6 +192,8 @@ impl Default for Settings {
             band_memory: BTreeMap::new(),
             spots_panel: true,
             updates: UpdateSettings::default(),
+            tune: TuneSettings::default(),
+            audio: crate::audio::AudioSettings::default(),
         }
     }
 }
