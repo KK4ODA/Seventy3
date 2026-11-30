@@ -61,5 +61,10 @@ pub fn apply(ctx: &egui::Context) {
         style.text_styles.insert(TextStyle::Heading, FontId::proportional(18.0));
         style.spacing.button_padding = egui::vec2(9.0, 4.0);
         style.spacing.item_spacing = egui::vec2(7.0, 6.0);
+        // egui makes label text selectable by default: the cursor turns into
+        // a text cursor over it and clicks select text instead of reaching
+        // what's underneath (a spot in the list, say). Nothing here needs
+        // selecting.
+        style.interaction.selectable_labels = false;
     });
 }

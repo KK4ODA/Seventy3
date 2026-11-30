@@ -162,7 +162,7 @@ pub fn show(
                 row.col(|ui| {
                     ui.label(RichText::new(age(s.age_secs(now))).small().color(theme::TEXT_DIM));
                 });
-                let resp = row.response();
+                let resp = row.response().on_hover_cursor(egui::CursorIcon::PointingHand);
                 let resp = if s.comments.is_empty() {
                     resp
                 } else {
@@ -174,4 +174,72 @@ pub fn show(
             });
         });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+    fn spot() -> Spot {
+        Spot {
+            id: 7,
+            activator: "K4TEST".into(),
+            freq_hz: 14_285_000,
+            mode: "SSB".into(),
+            reference: "US-1234".into(),
+            park_name: "Somewhere State Park".into(),
+            location: "US-TN".into(),
+            spotter: "W1AW".into(),
+            comments: "QRV".into(),
+            time_unix: crate::pota::now_unix(),
+        }
+    }
+
+    /// Runs frames of the panel with the given pointer events; returns the
+    /// spot clicked, if any, and the cursor shown at the end.
+    fn run(events: &[Vec<Event>]) -> (Option<u64>, egui::CursorIcon) {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let feed = FeedState { spots: vec![spot()], ..FeedState::default() };
+        let mut settings = PotaSettings::default();
+        settings.modes.clear();
+        let mut state = SpotsState::default();
+        let mut clicked = None;
+        let mut cursor = egui::CursorIcon::Default;
+        for ev in events.iter().chain(std::iter::repeat_n(&Vec::new(), 2)) {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 400.0))),
+                events: ev.clone(),
+                ..RawInput::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                if let Some(id) = show(ui, &feed, &mut settings, &mut state, 14_200_000, || {}) {
+                    clicked = Some(id);
+                }
+            });
+            out.textures_delta.clear();
+            cursor = out.platform_output.cursor_icon;
+        }
+        (clicked, cursor)
+    }
+
+    /// Clicking right on a spot's text (the callsign) must tune to it; the
+    /// text mustn't swallow the click by being selectable.
+    #[test]
+    fn clicking_the_text_of_a_spot_selects_it() {
+        // The callsign, top line of the second column of the first row
+        // (the row spans y 78-124 at this panel size).
+        let p = pos2(64.0 + 30.0, 88.0);
+        let press = |pressed| Event::PointerButton {
+            pos: p,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (clicked, cursor) =
+            run(&[vec![Event::PointerMoved(p)], vec![Event::PointerMoved(p)], vec![press(true)], vec![press(false)]]);
+        assert_eq!(clicked, Some(7), "the click on the callsign didn't reach the spot");
+        assert_eq!(cursor, egui::CursorIcon::PointingHand, "hovering a spot should show a pointing hand");
+    }
 }

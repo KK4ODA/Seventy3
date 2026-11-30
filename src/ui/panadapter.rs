@@ -354,8 +354,11 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
     }
 
     // ---- interaction --------------------------------------------------------
-    let resp =
-        if let Some(s) = hovered_spot { resp.on_hover_ui_at_pointer(|ui| spot_tooltip(ui, s, now)) } else { resp };
+    let resp = if let Some(s) = hovered_spot {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui_at_pointer(|ui| spot_tooltip(ui, s, now))
+    } else {
+        resp
+    };
 
     if resp.clicked() {
         if let Some(s) = hovered_spot {
