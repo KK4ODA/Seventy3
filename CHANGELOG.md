@@ -4,6 +4,19 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [Unreleased]
+
+### Added
+
+- Licence notices for all the Rust crates Seventy3 is built from
+  (`THIRD_PARTY_CRATES.txt`, also shown in Settings → About), generated from
+  `Cargo.lock` and checked by CI.
+
+### Changed
+
+- RNNoise (NR3) is now built without its command-line tool, which drops 89
+  unneeded crates from the program.
+
 ## [0.2.0] - 2026-11-30
 
 Changes from the first tests on a real TS-480.

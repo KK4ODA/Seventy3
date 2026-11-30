@@ -23,6 +23,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Crate licence notices are up to date
+        run: |
+          tools/licenses/generate.sh
+          if ! git diff --quiet -- THIRD_PARTY_CRATES.txt; then
+            git diff --stat -- THIRD_PARTY_CRATES.txt
+            echo "::error file=THIRD_PARTY_CRATES.txt::Out of date: run tools/licenses/generate.sh and commit the result"
+            exit 1
+          fi
 
   windows:
     name: Windows build

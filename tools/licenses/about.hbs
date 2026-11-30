@@ -1,0 +1,25 @@
+RUST LIBRARIES IN SEVENTY3
+
+Seventy3 is built from the open-source Rust crates listed below. Each
+licence is followed by the crates that use it (with their authors, as
+given in each crate's metadata) and the licence text. Where a crate's
+package has no licence file of its own, the standard text of its licence
+is shown and its authors are the copyright holders. The C and ported
+code (WDSP, libspecbleach, PFFFT, RNNoise) is covered in THIRD_PARTY.md.
+
+Summary:
+{{#each overview}}
+  {{{name}}}: {{count}} crate(s)
+{{/each}}
+{{#each licenses}}
+
+========================================================================
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.authors}}  (by {{#each crate.authors}}{{#unless @first}}, {{/unless}}{{{this}}}{{/each}}){{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

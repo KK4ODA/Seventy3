@@ -50,10 +50,14 @@ model.
 
 ## Rust crates
 
-Seventy3 is built from many other open-source Rust crates (egui, cpal,
+Seventy3 is built from about 290 other open-source Rust crates (egui, cpal,
 rustfft, rtl-sdr-rs, serialport and their dependencies), each under its own
-licence, mostly MIT or Apache-2.0. `Cargo.lock` lists them all;
-`cargo license` or `cargo about` can print their licence texts.
+licence, mostly MIT. [`THIRD_PARTY_CRATES.txt`](THIRD_PARTY_CRATES.txt) lists
+every crate in the Windows build with its authors and licence text; the
+program shows the same list in Settings → About. It is generated from
+`Cargo.lock` by `tools/licenses/generate.sh` (cargo-about), and CI fails if
+it is out of date or a dependency brings in a licence not accepted in
+`tools/licenses/about.toml`.
 
 ## Licence texts
 
