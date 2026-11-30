@@ -15,12 +15,30 @@ use super::test_signals::noise;
 
 const FS: f64 = 48_000.0;
 
-/// The test speech at 48 kHz, peaking around -6 dBFS.
+/// The test speech at 48 kHz, peaking around -6 dBFS. `S73_TEST_SPEECH` can
+/// name a 16-bit mono WAV file to use instead (repeated, with pauses, to at
+/// least 15 s), for checks with recordings that can't go in the repository.
 pub fn speech() -> Vec<f32> {
     static RAW: &[u8] = include_bytes!("testdata/speech_8k.raw");
-    let x: Vec<f32> = RAW.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+    let (x, rate) = match std::env::var("S73_TEST_SPEECH") {
+        Ok(path) => {
+            let wav = std::fs::read(path).expect("S73_TEST_SPEECH");
+            let rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+            let one: Vec<f32> =
+                wav[44..].as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+            let mut x = Vec::new();
+            while x.len() < 15 * rate as usize {
+                x.extend_from_slice(&one);
+                x.extend(std::iter::repeat_n(0.0, rate as usize / 2));
+            }
+            (x, f64::from(rate))
+        }
+        Err(_) => {
+            (RAW.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect(), 8_000.0)
+        }
+    };
     let mut up = Vec::with_capacity(x.len() * 6);
-    let mut rs = Resampler::new(8_000.0, FS);
+    let mut rs = Resampler::new(rate, FS);
     rs.process(&x, &mut up);
     let peak = up.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     up.iter().map(|v| v * 0.5 / peak).collect()
@@ -236,6 +254,253 @@ fn noise_reducers_work_at_any_level() {
                 "{p:?} at {level} dB: {:.1} dB in, {:.1} dB out",
                 n.input_sdr_db,
                 n.sdr_db
+            );
+        }
+    }
+}
+
+/// Speech and noise level through a processor, by 20 ms frame: frames where
+/// the clean speech is within 25 dB of its loudest count as speech, frames
+/// with no speech at all as noise. Returns (speech gain dB, noise gain dB).
+pub fn level_gains(p: Proc, speech_rms_dbfs: f64, snr_db: f64, ssb: bool) -> (f64, f64) {
+    let mut clean = speech();
+    clean.truncate((FS * 12.0) as usize);
+    if ssb {
+        BandPass::new(FS, 300.0, 2700.0).process(&mut clean);
+    }
+    let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    let k = (10f64.powf(speech_rms_dbfs / 20.0) / rms(&clean)) as f32;
+    clean.iter_mut().for_each(|v| *v *= k);
+    let n = clean.len();
+    let mut hiss = noise(n, 1.0, 21);
+    BandPass::new(FS, 300.0, 2700.0).process(&mut hiss);
+    let kn = (rms(&clean) / rms(&hiss) / 10f64.powf(snr_db / 20.0)) as f32;
+    let hiss: Vec<f32> = hiss.iter().map(|h| h * kn).collect();
+    let x: Vec<f32> = clean.iter().zip(&hiss).map(|(s, h)| s + h).collect();
+    let (mut f, lat) = make(p);
+    let mut y = x.clone();
+    for b in y.chunks_mut(480) {
+        f(b);
+    }
+    let frame = 960;
+    let energies: Vec<f64> = clean.chunks(frame).map(|c| c.iter().map(|v| f64::from(*v).powi(2)).sum()).collect();
+    let loudest = energies.iter().cloned().fold(0.0, f64::max);
+    let (mut s_in, mut s_out, mut n_in, mut n_out) = (0.0, 0.0, 0.0, 0.0);
+    for (j, e) in energies.iter().enumerate() {
+        let a = j * frame;
+        if a < (FS * 2.0) as usize || a + frame + lat > n {
+            continue;
+        }
+        let out: f64 = y[a + lat..a + lat + frame].iter().map(|v| f64::from(*v).powi(2)).sum();
+        let inp: f64 = x[a..a + frame].iter().map(|v| f64::from(*v).powi(2)).sum();
+        if *e > loudest * 10f64.powf(-2.5) {
+            s_in += inp;
+            s_out += out;
+        } else if *e < loudest * 1e-6 {
+            n_in += inp;
+            n_out += out;
+        }
+    }
+    (10.0 * (s_out / s_in).log10(), 10.0 * (n_out / n_in).log10())
+}
+
+#[test]
+#[ignore = "report; prints a table"]
+fn level_report() {
+    let only = std::env::var("S73_ONLY").ok();
+    for p in [Proc::Nr2, Proc::Nr3, Proc::Nr4] {
+        if only.as_deref().is_some_and(|o| o != format!("{p:?}")) {
+            continue;
+        }
+        println!("\n{p:?}: speech / noise gain (dB), SSB-band speech");
+        for level in [-60.0, -40.0, -20.0, -10.0] {
+            let row: Vec<String> = [30.0, 12.0, 6.0, 3.0, 0.0]
+                .iter()
+                .map(|snr| {
+                    let (s, n) = level_gains(p, level, *snr, true);
+                    format!("{snr:>2}: {s:>5.1}/{n:>5.1}")
+                })
+                .collect();
+            println!("  {level:>4} dBFS  SNR {}", row.join("  "));
+        }
+    }
+}
+
+/// Brick-wall band-pass by FFT, like a rig's SSB filter (nothing outside).
+pub fn brickwall(x: &mut [f32], lo: f64, hi: f64) {
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex32;
+    let n = x.len().next_power_of_two();
+    let mut planner = FftPlanner::<f32>::new();
+    let mut buf: Vec<Complex32> = x.iter().map(|v| Complex32::new(*v, 0.0)).collect();
+    buf.resize(n, Complex32::default());
+    planner.plan_fft_forward(n).process(&mut buf);
+    for (k, c) in buf.iter_mut().enumerate() {
+        let f = (k.min(n - k)) as f64 * FS / n as f64;
+        if f < lo || f > hi {
+            *c = Complex32::default();
+        }
+    }
+    planner.plan_fft_inverse(n).process(&mut buf);
+    for (v, c) in x.iter_mut().zip(&buf) {
+        *v = c.re / n as f32;
+    }
+}
+
+#[test]
+#[ignore = "experiment"]
+fn nr3_with_rig_like_audio() {
+    use super::chain::{BLOCK, Chain, DspSettings, NrMode};
+    let mut clean = speech();
+    clean.truncate((FS * 14.0) as usize);
+    let n = clean.len();
+    let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    for (label, steep) in [("Butterworth 300-2700", false), ("brick-wall 300-2700", true)] {
+        let mut s = clean.clone();
+        let mut h = noise(n, 1.0, 5);
+        if steep {
+            brickwall(&mut s, 300.0, 2700.0);
+            brickwall(&mut h, 300.0, 2700.0);
+        } else {
+            BandPass::new(FS, 300.0, 2700.0).process(&mut s);
+            BandPass::new(FS, 300.0, 2700.0).process(&mut h);
+        }
+        let ks = (0.05 / rms(&s)) as f32; // speech at -26 dBFS RMS
+        s.iter_mut().for_each(|v| *v *= ks);
+        let kh = (rms(&s) / rms(&h) / 10f64.powf(20.0 / 20.0)) as f32; // 20 dB SNR: a strong signal
+        let x: Vec<f32> = s.iter().zip(&h).map(|(a, b)| a + kh * b).collect();
+        for (nr, anf, nb) in [
+            (NrMode::Off, false, false),
+            (NrMode::Nr3, false, false),
+            (NrMode::Nr3, true, false),
+            (NrMode::Nr3, true, true),
+            (NrMode::Nr2, false, false),
+        ] {
+            let mut chain = Chain::new(DspSettings { nr, anf, nb, agc: false, ..DspSettings::default() });
+            let mut y = x.clone();
+            for b in y.chunks_mut(BLOCK) {
+                if b.len() == BLOCK {
+                    chain.process(b);
+                }
+            }
+            let lat = chain.latency();
+            // Speech level kept: energy in the louder half of 20 ms frames.
+            let frame = 960;
+            let mut pairs: Vec<(f64, f64)> = (2 * 48..(n - lat - frame) / frame)
+                .map(|j| {
+                    let a = j * frame;
+                    let e_in: f64 = s[a..a + frame].iter().map(|v| f64::from(*v).powi(2)).sum();
+                    let e_out: f64 = y[a + lat..a + lat + frame].iter().map(|v| f64::from(*v).powi(2)).sum();
+                    (e_in, e_out)
+                })
+                .collect();
+            pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let top = &pairs[..pairs.len() / 3];
+            let kept = 10.0 * (top.iter().map(|p| p.1).sum::<f64>() / top.iter().map(|p| p.0).sum::<f64>()).log10();
+            println!("{label}: {nr:?} anf={anf} nb={nb}: speech kept {kept:+.1} dB");
+        }
+    }
+}
+
+/// Spectral flatness (geometric / arithmetic mean of power, 300-2700 Hz)
+/// per 1024-point frame, averaged over the frames where `quiet` holds for
+/// the whole frame. White noise scores about 0.56; musical noise (isolated
+/// tones popping up and down) much less.
+pub fn flatness(y: &[f32], quiet: impl Fn(usize) -> bool) -> f64 {
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex32;
+    let n = 1024;
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
+    let win: Vec<f32> =
+        (0..n).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32).collect();
+    let (lo, hi) = ((300.0 * n as f64 / FS) as usize, (2700.0 * n as f64 / FS) as usize);
+    let (mut sum, mut count) = (0.0, 0);
+    let mut a = 0;
+    while a + n <= y.len() {
+        if quiet(a) && quiet(a + n - 1) {
+            let mut buf: Vec<Complex32> =
+                y[a..a + n].iter().zip(&win).map(|(v, w)| Complex32::new(v * w, 0.0)).collect();
+            fft.process(&mut buf);
+            let p: Vec<f64> = buf[lo..hi].iter().map(|c| f64::from(c.norm_sqr()) + 1e-30).collect();
+            let geo = (p.iter().map(|v| v.ln()).sum::<f64>() / p.len() as f64).exp();
+            let ari = p.iter().sum::<f64>() / p.len() as f64;
+            sum += geo / ari;
+            count += 1;
+        }
+        a += n / 2;
+    }
+    sum / count.max(1) as f64
+}
+
+#[test]
+#[ignore = "experiment; prints a table"]
+fn musical_noise_report() {
+    let mut clean = speech();
+    clean.truncate((FS * 16.0) as usize);
+    let n = clean.len();
+    let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    BandPass::new(FS, 300.0, 2700.0).process(&mut clean);
+    let k = (0.05 / rms(&clean)) as f32;
+    clean.iter_mut().for_each(|v| *v *= k);
+    let mut hiss = noise(n, 1.0, 9);
+    BandPass::new(FS, 300.0, 2700.0).process(&mut hiss);
+    let kh = (rms(&clean) / rms(&hiss) / 10f64.powf(10.0 / 20.0)) as f32;
+    let mixed: Vec<f32> = clean.iter().zip(&hiss).map(|(s, h)| s + kh * h).collect();
+    // Frames with no speech at all.
+    let e: Vec<f64> = clean.chunks(480).map(|c| c.iter().map(|v| f64::from(*v).powi(2)).sum()).collect();
+    let max_e = e.iter().cloned().fold(0.0, f64::max);
+    let quiet_in = |i: usize| e.get(i / 480).is_some_and(|v| *v < max_e * 1e-6) && i > (FS * 3.0) as usize;
+    let rig = |x: &[f32], decay_s: f64| -> Vec<f32> {
+        let att = (-1.0 / (FS * 0.002)).exp() as f32;
+        let dec = (-1.0 / (FS * decay_s)).exp() as f32;
+        let mut env = 0.0f32;
+        x.iter()
+            .map(|&v| {
+                let m = v.abs();
+                env = if m > env { att * env + (1.0 - att) * m } else { dec * env + (1.0 - dec) * m };
+                v * (0.3 / env.max(1e-4)).min(40.0)
+            })
+            .collect()
+    };
+    println!("\nflatness in pauses (input ~0.56), noise drop dB, speech SDR dB (10 dB SNR)");
+    for (label, decay) in [("no rig AGC", None), ("rig AGC 0.5 s", Some(0.5))] {
+        let x = match decay {
+            Some(d) => rig(&mixed, d),
+            None => mixed.clone(),
+        };
+        println!("{label}: input flatness {:.3}", flatness(&x, quiet_in));
+        for (npe, ae, post2, level) in [
+            (0u8, true, false, 15.0),
+            (1, true, false, 15.0),
+            (2, true, false, 15.0),
+            (0, false, false, 15.0),
+            (0, true, true, 15.0),
+            (1, true, true, 15.0),
+            (0, true, true, 25.0),
+            (1, true, true, 25.0),
+        ] {
+            let cfg = EmnrConfig { npe_method: npe, ae_run: ae, post2, post2_level: level, ..EmnrConfig::default() };
+            let mut nr = Emnr::new(FS, cfg);
+            let lat = nr.latency();
+            let mut y = x.clone();
+            for b in y.chunks_mut(480) {
+                nr.process(b);
+            }
+            let out = &y[lat..];
+            let quiet_out = |i: usize| quiet_in(i);
+            let flat = flatness(out, quiet_out);
+            let (mut pin, mut pout) = (0.0, 0.0);
+            for i in (FS * 3.0) as usize..n - lat {
+                if quiet_in(i) {
+                    pin += f64::from(x[i]).powi(2);
+                    pout += f64::from(out[i]).powi(2);
+                }
+            }
+            let sdr = sdr_db(&clean, &y, lat, (FS * 3.0) as usize);
+            println!(
+                "  npe {npe} ae {ae:<5} post2 {:<4}: flatness {flat:.3}  noise -{:.1} dB  speech SDR {sdr:.1}",
+                if post2 { format!("{level}") } else { "off".into() },
+                10.0 * (pin / pout).log10()
             );
         }
     }

@@ -55,9 +55,9 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 # What to say about this version's testing status. Update for each release.
 STATUS_NOTE = (
     f"<b>Version {VERSION}</b> adds the radio's audio through the computer's speakers, with noise reduction, "
-    "plus a Tune button and calibration for every mode. Version 0.1 has been used on a real TS-480; the new "
-    "audio features have been tested with simulated sound cards but not yet with a DigiRig. If anything on "
-    "your station doesn't match this guide, please report it (see the last page)."
+    "plus a Tune button and calibration for every mode. It has been used on a real TS-480 with a DigiRig; "
+    "updates 0.2.1 and 0.2.2 fixed faults found there in NR2, NR3 and the noise blanker, so use 0.2.2 or "
+    "later. If anything on your station doesn't match this guide, please report it (see the last page)."
 )
 
 
@@ -546,7 +546,8 @@ story.append(
                 f"Watch the level meter under {ui('Status')} on a strong signal. Peaks around −20 to −10 dBFS "
                 "are right. To change it, open Windows Sound settings, then Recording, the USB sound card, "
                 f"{ui('Properties')}, {ui('Levels')}.",
-                f"Choose noise reduction with the {ui('NR')} menu in the toolbar (details below).",
+                f"Choose noise reduction with the {ui('NR')} menu in the toolbar. {ui('NR2')} is a good "
+                "start for SSB (details below).",
             ],
             numbered=True,
         ),
@@ -585,7 +586,7 @@ everyday = [
              f"Power, mode and time are in {ui('Settings' + SEP + 'Rig (CAT)')}."],
             ["Listen, change volume", f"{ui('Audio')} in the toolbar turns the speakers on or off; the slider "
              "next to it is the volume."],
-            ["Reduce noise", f"Pick {ui('NR1')} to {ui('NR4')} in the toolbar. {ui('ANF')} removes steady tones; "
+            ["Reduce noise", f"Pick {ui('NR1')} to {ui('NR4')} in the toolbar ({ui('NR2')} for SSB). {ui('ANF')} removes steady tones; "
              f"{ui('NB')} removes clicks and pops."],
         ],
         [W1, CONTENT_W - W1],
@@ -601,11 +602,20 @@ story += [
         "toolbar hides or shows the list."
     )]),
     KeepTogether([P("Noise reduction", h3), P(
-        f"The four modes are the ones Thetis has. {ui('NR1')} (adaptive LMS) is light and good for weak CW. "
-        f"{ui('NR2')} (spectral, WDSP's EMNR) is the usual choice for SSB. {ui('NR3')} (RNNoise, a "
-        f"neural network trained on speech) is strongest on noisy SSB. {ui('NR4')} (libspecbleach) lets you "
-        f"set how many dB to take off. {ui('Settings' + SEP + 'Audio')} has each mode's settings, the audio "
-        "filter, the noise-blanker threshold and AGC. NR2 adds about 85 ms of delay and NR4 about 65 ms. Settings > Audio also has an AGC, off by default: the radio's own AGC already keeps the level steady."
+        f"The four modes are the ones Thetis has, and each is checked with real speech: clean speech has to "
+        f"come through intact. {ui('NR2')} (spectral, WDSP's EMNR) is the usual choice for SSB and takes "
+        f"10 to 20 dB off the noise. {ui('NR4')} (libspecbleach) is gentler and lets you set how many dB "
+        f"to take off. {ui('NR3')} (RNNoise, a neural network trained on speech) removes the most noise, "
+        f"but if it swallows the speech on your station, use NR2 or NR4. {ui('NR1')} (adaptive LMS) is light "
+        f"and suits weak CW; it makes voices sound hollow. Delays: NR2 about 85 ms, NR4 65 ms, NR3 20 ms."
+    ), P(
+        f"{ui('ANF')} notches out steady tones (a carrier, someone tuning up); it thins voices a little, so "
+        f"leave it off otherwise. {ui('NB')} removes isolated clicks such as electric fences and static "
+        "crashes; clicks in the middle of words pass through, and it adds about 20 ms of delay. Settings "
+        f"{SEP} Audio has each mode's settings, the audio filter and the blanker threshold. Its {ui('AGC')} "
+        "is off by default and best left off: the radio's AGC already keeps the level steady, and a second "
+        "one raises the noise in every pause. NR2's noise estimate is set to MMSE for the same reason: it "
+        "follows the radio's AGC."
     )]),
     KeepTogether([P("Updates", h3), P(
         f"Seventy3 looks for a new version when it starts and once a day. When there is one, a bar at the top "
@@ -613,7 +623,7 @@ story += [
         "the downloaded file before installing, and never restarts while you're transmitting. To turn off "
         f"automatic checks, or to check now, open {ui('Settings' + SEP + 'About')}."
     )]),
-    KeepTogether([P("Troubleshooting", h2), grid(
+    P("Troubleshooting", h2), grid(
         [
             ["Message or problem", "What to do"],
             [ui("no CAT port selected"), f"Choose the {ui('CAT port')} in {ui('Settings' + SEP + 'Rig (CAT)')}."],
@@ -638,10 +648,15 @@ story += [
             [ui("No speakers found apart from the USB sound card"), f"Choose the output in "
              f"{ui('Settings' + SEP + 'Audio')}."],
             ["Audio is distorted or very quiet", "Check the input level meter in Settings > Audio (step 9)."],
+            ["Noise reduction distorts or chops the speech", f"Update to 0.2.2 or later ({ui('Settings' + SEP + 'About')}, "
+             f"{ui('Check now')}): earlier versions had faults in NR2, NR3 and the noise blanker. If NR3 still "
+             "swallows the speech, use NR2 or NR4, and please report it."],
+            ["Noise warbles or pumps up in pauses", f"In {ui('Settings' + SEP + 'Audio')}, turn {ui('AGC')} off and set "
+             f"NR2's noise estimate to {ui('MMSE')}."],
             ["The window doesn't open", f"Start Seventy3 with {mono('--opengl')} (step 2)."],
         ],
         [2.35 * inch, CONTENT_W - 2.35 * inch],
-    )]),
+    ),
     Spacer(1, 4),
     KeepTogether([P("Getting help", h3), P(
         f"Report problems at {ui('github.com/KK4ODA/Seventy3/issues')}. Please attach the log file. To find it, "

@@ -4,6 +4,14 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [Unreleased]
+
+### Changed
+
+- Quick Start Guide: the noise-reduction section describes each mode as it
+  now behaves (and its delay), when to use ANF and NB, why AGC is off, and
+  troubleshooting for distorted or chopped speech.
+
 ## [0.2.2] - 2026-11-30
 
 Every receive-audio processor is now checked with real speech: clean speech

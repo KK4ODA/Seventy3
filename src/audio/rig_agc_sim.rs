@@ -192,7 +192,7 @@ fn nr2_speech_fidelity() {
                 let dsp = DspSettings {
                     nr: NrMode::Nr2,
                     agc: false,
-                    nr2: Nr2Settings { gain_method: gm, npe_method: 1, ae_filter: ae },
+                    nr2: Nr2Settings { gain_method: gm, npe_method: 1, ae_filter: ae, ..Nr2Settings::default() },
                     ..DspSettings::default()
                 };
                 let r = measure(&sc, dsp);

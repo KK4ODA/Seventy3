@@ -544,6 +544,18 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
                 ui.label("");
                 ui.checkbox(&mut d.nr2.ae_filter, "Artifact filter (less \"musical\" noise)");
                 ui.end_row();
+                ui.label("");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut d.nr2.post2, "Noise post-processing").on_hover_text(
+                        "Thetis's \"Noise post proc\": puts back a little of the removed noise so the \
+                             background never goes quiet enough for chirps to stand out. Rolls off above 2.9 kHz.",
+                    );
+                    ui.add_enabled(
+                        d.nr2.post2,
+                        egui::Slider::new(&mut d.nr2.post2_level, 0.0..=50.0).suffix(" %").text("level"),
+                    );
+                });
+                ui.end_row();
             }
             NrMode::Nr4 => {
                 ui.label("NR4 reduction");
