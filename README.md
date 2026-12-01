@@ -44,7 +44,7 @@ There are no installers: each program is a single file.
 
 ## Status
 
-Version 0.3.1. The panadapter, CAT control and receive audio have been used
+Version 0.3.2. The panadapter, CAT control and receive audio have been used
 on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
 the recording library, measuring and tuning noise reduction (`s73`), the
 Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.

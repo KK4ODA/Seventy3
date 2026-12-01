@@ -17,3 +17,8 @@ sha2 = "0.11"
 fs4.workspace = true
 serde_json.workspace = true
 log.workspace = true
+
+# The Documents folder from the Windows shell (SHGetKnownFolderPath), which
+# follows OneDrive and moved folders.
+[target.'cfg(windows)'.dependencies]
+directories = "6"

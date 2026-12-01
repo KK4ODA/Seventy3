@@ -758,12 +758,21 @@ pub fn default_recordings_dir() -> PathBuf {
     data_dir().join("Recordings")
 }
 
+/// The Documents folder, looked up once per run: the apps ask for it every
+/// frame.
 fn documents_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(find_documents).clone()
+}
+
+fn find_documents() -> PathBuf {
     #[cfg(windows)]
     {
         // Documents may be moved (OneDrive, another drive); the shell knows.
-        if let Some(p) = known_documents() {
-            return p;
+        // Never start a console program for this (such as `reg`): from a
+        // GUI program each one opens a console window.
+        if let Some(d) = directories::UserDirs::new().and_then(|u| u.document_dir().map(Path::to_path_buf)) {
+            return d;
         }
         if let Some(h) = std::env::var_os("USERPROFILE") {
             return PathBuf::from(h).join("Documents");
@@ -781,37 +790,26 @@ fn documents_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-#[cfg(windows)]
-fn known_documents() -> Option<PathBuf> {
-    // Read the per-user shell folder from the registry without extra crates:
-    // `reg query` is always present on Windows.
-    let out = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
-            "/v",
-            "Personal",
-        ])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().find(|l| l.contains("Personal"))?;
-    let value = line.split("REG_").nth(1)?.split_once(char::is_whitespace)?.1.trim();
-    // Expand %USERPROFILE% and friends.
-    let mut s = value.to_string();
-    while let Some(a) = s.find('%') {
-        let Some(b) = s[a + 1..].find('%') else { break };
-        let var = &s[a + 1..a + 1 + b];
-        let v = std::env::var(var).ok()?;
-        s = format!("{}{}{}", &s[..a], v, &s[a + 2 + b..]);
-    }
-    (!s.is_empty()).then(|| PathBuf::from(s))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::writer::{StreamSpec, StreamWriter};
+
+    #[test]
+    fn the_data_folder_is_looked_up_once() {
+        // The apps call this several times a frame. 0.3.0 and 0.3.1 ran
+        // `reg query` for each call on Windows, which opened a console
+        // window every time and froze the window: a thousand calls took
+        // tens of seconds there.
+        let first = data_dir();
+        let t0 = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert_eq!(data_dir(), first);
+            assert_eq!(default_recordings_dir(), first.join("Recordings"));
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_millis(500), "{:?}", t0.elapsed());
+        assert!(first.ends_with("Seventy3"));
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join("s73-recording-tests").join(name);

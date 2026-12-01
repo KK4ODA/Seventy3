@@ -4,6 +4,17 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.3.2] - 2026-12-01
+
+### Fixed
+
+- Windows: Seventy3 0.3.0 and 0.3.1, and Seventy3 Lite, opened console
+  windows over and over and stopped responding, while the radio audio kept
+  playing. They looked up the Documents folder with a command-line program
+  several times a second; now they ask Windows once. If 0.3.0 or 0.3.1 is
+  stuck, end `seventy3.exe` (or `seventy3-lite.exe`) in Task Manager, then
+  download this version and put it in place of the old file.
+
 ## [0.3.1] - 2026-12-01
 
 ### Fixed
