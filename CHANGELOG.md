@@ -4,6 +4,27 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.2.5] - 2026-12-01
+
+### Changed
+
+- NR2 and NR4 are retuned on real 80 m SSB through a TS-480 and its AGC:
+  clean speech mixed with recorded band noise and scored with PESQ, STOI,
+  the composite speech-quality measures and a measure of "musical" noise
+  (the chirping, "R2D2" background). The bench is in `tools/nr-bench`.
+- NR2: the artifact filter now engages only on mostly-noise frames but
+  smooths them over three times as many bins, the noisy power is averaged
+  over neighbouring bins before the gains are worked out, and no gain goes
+  below -21 dB. Against WDSP's constants: the musical noise drops by about
+  three quarters, 1.5 dB more of the speech is kept, every speech-quality
+  score is better, and 1.6 dB less noise is removed. Settings > Audio has
+  an "NR2 floor" (lower is a quieter but chirpier background) and an
+  "Original" switch for exactly Thetis's NR2.
+- NR4: 46 ms frames instead of 20 ms and full smoothing by default: the
+  musical noise drops by about two thirds, 2 dB more noise is removed, and
+  every speech-quality score is better. Its delay is 92 ms (was 65 ms).
+  Saved settings with NR4 smoothing at 0 % move to 100 % once.
+
 ## [0.2.4] - 2026-12-01
 
 ### Added

@@ -189,11 +189,89 @@ pub struct EmnrConfig {
     pub post2: bool,
     /// How much is put back, percent (Thetis's "level", default 15).
     pub post2_level: f64,
+    /// Constants inside the algorithm; the defaults are WDSP's.
+    pub tuning: EmnrTuning,
 }
 
 impl Default for EmnrConfig {
     fn default() -> Self {
-        EmnrConfig { gain_method: 2, npe_method: 0, ae_run: true, post2: false, post2_level: 15.0 }
+        EmnrConfig {
+            gain_method: 2,
+            npe_method: 0,
+            ae_run: true,
+            post2: false,
+            post2_level: 15.0,
+            tuning: EmnrTuning::default(),
+        }
+    }
+}
+
+/// NR2's internal constants. The defaults reproduce WDSP's `emnr.c`.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct EmnrTuning {
+    /// Floor on the a priori SNR, dB. `None`: WDSP's (-40 dB for gain
+    /// method 0, none for the others).
+    pub xi_min_db: Option<f64>,
+    /// Lowest gain any bin gets, dB. `None`: no floor (WDSP).
+    pub gain_floor_db: Option<f64>,
+    /// Decision-directed smoothing of the a priori SNR, per frame. `None`:
+    /// WDSP's (0.985 per 16 ms).
+    pub alpha_dd: Option<f64>,
+    /// Speech absence probability used by gain methods 0 and 2.
+    pub q: f64,
+    /// Multiplies the noise estimate (over-subtraction when above 1).
+    pub noise_scale: f64,
+    /// Artifact filter: smooth the gains when less than this share of the
+    /// frame's power is kept, over up to `ae_psi` bins each side.
+    pub ae_zeta_thresh: f64,
+    pub ae_psi: f64,
+    /// MMSE noise estimator: smoothing per frame (`None`: WDSP's) and the
+    /// assumed a priori SNR when speech is present, dB.
+    pub mmse_alpha_pow: Option<f64>,
+    pub mmse_eps_h1_db: f64,
+    /// Average the noisy power over this many bins each side before the
+    /// gains are worked out (the noise estimate is unaffected): fewer
+    /// random gain spikes from single noisy bins.
+    pub gamma_smooth: usize,
+}
+
+impl EmnrTuning {
+    /// Seventy3's tuning, measured on real 80 m SSB audio through a TS-480
+    /// and its AGC (clean speech mixed with recorded band noise; PESQ, STOI,
+    /// the composite measures and a musical-noise measure): the artifact
+    /// filter engages only on mostly-noise frames (below 50 % of the power
+    /// kept) but smooths them over three times as many bins, the noisy power is
+    /// averaged over 2 bins each side before the gains are worked out, and
+    /// no gain goes below `floor_db`. Against WDSP's constants that keeps
+    /// about 2 dB more of the speech, scores better on every speech
+    /// measure, and cuts the "musical" (chirping) noise in the background
+    /// by three quarters, for about 2 dB less noise removed.
+    pub fn seventy3(floor_db: f64) -> EmnrTuning {
+        EmnrTuning {
+            ae_zeta_thresh: 0.5,
+            ae_psi: 60.0,
+            gamma_smooth: 2,
+            gain_floor_db: Some(floor_db),
+            ..EmnrTuning::default()
+        }
+    }
+}
+
+impl Default for EmnrTuning {
+    fn default() -> Self {
+        EmnrTuning {
+            xi_min_db: None,
+            gain_floor_db: None,
+            alpha_dd: None,
+            q: 0.2,
+            noise_scale: 1.0,
+            ae_zeta_thresh: 0.75,
+            ae_psi: 20.0,
+            mmse_alpha_pow: None,
+            mmse_eps_h1_db: 15.0,
+            gamma_smooth: 0,
+        }
     }
 }
 
@@ -365,6 +443,9 @@ pub struct Emnr {
     ae_psi: f64,
     nmask: Vec<f64>,
     post2: Post2,
+    rate: f64,
+    /// Noisy power the gains use (smoothed over frequency if asked).
+    gy: Vec<f64>,
     // Adapter between callers' block sizes and the core's.
     pending: Vec<f32>,
     ready: std::collections::VecDeque<f32>,
@@ -503,7 +584,7 @@ impl Emnr {
         let scratch_len = fwd.get_inplace_scratch_len().max(inv.get_inplace_scratch_len());
         let _ = tables(); // decode now, not on the audio path
 
-        Emnr {
+        let mut e = Emnr {
             cfg,
             fsize,
             ovrlp,
@@ -545,10 +626,28 @@ impl Emnr {
             ae_psi: 20.0,
             nmask: vec![0.0; msize],
             post2: Post2::new(fsize, ovrlp, rate, msize),
+            gy: vec![0.0; msize],
             pending: Vec::with_capacity(bsize),
             // Enough output in hand that a sample can always be returned.
             ready: std::iter::repeat_n(0.0, bsize - 1).collect(),
-        }
+            rate,
+        };
+        e.apply_tuning();
+        e
+    }
+
+    /// Applies the tuning constants that live in the estimators' state.
+    fn apply_tuning(&mut self) {
+        let t = self.cfg.tuning;
+        let incr_f = self.incr as f64;
+        self.alpha = t.alpha_dd.unwrap_or_else(|| tc(incr_f, self.rate, 128.0, 8000.0, 0.985));
+        self.xi_min = 10f64.powf(t.xi_min_db.unwrap_or(-40.0) / 10.0);
+        self.q = t.q;
+        self.ae_zeta_thresh = t.ae_zeta_thresh;
+        self.ae_psi = t.ae_psi;
+        self.nps.alpha_pow = t.mmse_alpha_pow.unwrap_or_else(|| tc(incr_f, self.rate, 128.0, 8000.0, 0.8));
+        self.nps.eps_h1 = 10f64.powf(t.mmse_eps_h1_db / 10.0);
+        self.nps.eps_h1r = self.nps.eps_h1 / (1.0 + self.nps.eps_h1);
     }
 
     pub fn config(&self) -> EmnrConfig {
@@ -557,6 +656,7 @@ impl Emnr {
 
     pub fn set_config(&mut self, cfg: EmnrConfig) {
         self.cfg = cfg;
+        self.apply_tuning();
     }
 
     /// Delay through the filter, samples: the core's (frame size minus its
@@ -648,10 +748,25 @@ impl Emnr {
             2 => self.lambda_dl(),
             _ => self.lambda_d_osms(),
         }
+        let t = self.cfg.tuning;
+        if t.noise_scale != 1.0 {
+            self.lambda_d.iter_mut().for_each(|d| *d *= t.noise_scale);
+        }
+        // WDSP floors the a priori SNR only in gain method 0.
+        let xi_floor = if t.xi_min_db.is_some() { self.xi_min } else { 0.0 };
+        if t.gamma_smooth == 0 {
+            self.gy.copy_from_slice(&self.lambda_y);
+        } else {
+            let (n, w) = (self.msize, t.gamma_smooth);
+            for k in 0..n {
+                let (lo, hi) = (k.saturating_sub(w), (k + w + 1).min(n));
+                self.gy[k] = self.lambda_y[lo..hi].iter().sum::<f64>() / (hi - lo) as f64;
+            }
+        }
         match self.cfg.gain_method {
             0 => {
                 for k in 0..self.msize {
-                    let gamma = (self.lambda_y[k] / self.lambda_d[k]).min(self.gamma_max);
+                    let gamma = (self.gy[k] / self.lambda_d[k]).min(self.gamma_max);
                     let mut eps_hat = self.alpha * self.prev_mask[k] * self.prev_mask[k] * self.prev_gamma[k]
                         + (1.0 - self.alpha) * (gamma - 1.0).max(self.eps_floor);
                     eps_hat = eps_hat.max(self.xi_min);
@@ -660,7 +775,7 @@ impl Emnr {
                         * (-0.5 * v).exp()
                         * ((1.0 + v) * bess_i0(0.5 * v) + v * bess_i1(0.5 * v));
                     let v2 = v.min(700.0);
-                    let eta = m * m * self.lambda_y[k] / self.lambda_d[k];
+                    let eta = m * m * self.gy[k] / self.lambda_d[k];
                     let eps = eta / (1.0 - self.q);
                     let witch_hat = (1.0 - self.q) / self.q * v2.exp() / (1.0 + eps);
                     m *= witch_hat / (1.0 + witch_hat);
@@ -677,9 +792,10 @@ impl Emnr {
             }
             1 => {
                 for k in 0..self.msize {
-                    let gamma = (self.lambda_y[k] / self.lambda_d[k]).min(self.gamma_max);
-                    let eps_hat = self.alpha * self.prev_mask[k] * self.prev_mask[k] * self.prev_gamma[k]
-                        + (1.0 - self.alpha) * (gamma - 1.0).max(self.eps_floor);
+                    let gamma = (self.gy[k] / self.lambda_d[k]).min(self.gamma_max);
+                    let eps_hat = (self.alpha * self.prev_mask[k] * self.prev_mask[k] * self.prev_gamma[k]
+                        + (1.0 - self.alpha) * (gamma - 1.0).max(self.eps_floor))
+                    .max(xi_floor);
                     let ehr = eps_hat / (1.0 + eps_hat);
                     let v = ehr * gamma;
                     let mut m = ehr * (0.5 * e1xb(v)).min(700.0).exp();
@@ -697,9 +813,10 @@ impl Emnr {
             _ => {
                 let (gg, ggs) = tables();
                 for k in 0..self.msize {
-                    let gamma = (self.lambda_y[k] / self.lambda_d[k]).min(self.gamma_max);
-                    let eps_hat = self.alpha * self.prev_mask[k] * self.prev_mask[k] * self.prev_gamma[k]
-                        + (1.0 - self.alpha) * (gamma - 1.0).max(self.eps_floor);
+                    let gamma = (self.gy[k] / self.lambda_d[k]).min(self.gamma_max);
+                    let eps_hat = (self.alpha * self.prev_mask[k] * self.prev_mask[k] * self.prev_gamma[k]
+                        + (1.0 - self.alpha) * (gamma - 1.0).max(self.eps_floor))
+                    .max(xi_floor);
                     let eps_p = eps_hat / (1.0 - self.q);
                     let m = get_key(gg, gamma, eps_hat) * get_key(ggs, gamma, eps_p);
                     self.mask[k] = m;
@@ -710,6 +827,10 @@ impl Emnr {
         }
         if self.cfg.ae_run {
             self.aepf();
+        }
+        if let Some(floor_db) = t.gain_floor_db {
+            let floor = 10f64.powf(floor_db / 20.0);
+            self.mask.iter_mut().for_each(|m| *m = m.max(floor));
         }
     }
 
@@ -918,7 +1039,7 @@ impl Emnr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::test_signals::{noise, power, speechlike};
+    use crate::audio::test_signals::{musical_noise, noise, power, speechlike};
 
     #[test]
     fn tables_decode() {
@@ -1014,6 +1135,35 @@ mod tests {
             let sdr = 10.0 * (sig / err).log10();
             assert!(sdr > 20.0, "block {block}: speech only {sdr:.1} dB above the distortion");
         }
+    }
+
+    /// Seventy3's tuning against WDSP's on steady band noise (no speech):
+    /// the background must stay well down and lose most of its chirping.
+    /// (Measured on real 80 m noise: from 1.34 to 0.34.)
+    #[test]
+    fn seventy3_tuning_keeps_the_background_smooth() {
+        use crate::audio::blocks::BandPass;
+        let n = 48_000 * 12;
+        let mut x = noise(n, 0.05, 21);
+        BandPass::new(48_000.0, 150.0, 3000.0).process(&mut x);
+        let run = |tuning: EmnrTuning| {
+            let mut nr = Emnr::new(48_000.0, EmnrConfig { npe_method: 1, tuning, ..EmnrConfig::default() });
+            let mut y = x.clone();
+            for c in y.chunks_mut(480) {
+                nr.process(c);
+            }
+            let lat = nr.latency();
+            // Settled part, lined up with the input.
+            let (a, b) = (48_000 * 3, n - lat);
+            let xin = &x[a..b];
+            let out = &y[a + lat..b + lat];
+            (10.0 * (power(xin) / power(out)).log10(), musical_noise(xin, out))
+        };
+        let (drop_wdsp, mn_wdsp) = run(EmnrTuning::default());
+        let (drop, mn) = run(EmnrTuning::seventy3(crate::audio::chain::NR2_FLOOR_DB));
+        eprintln!("WDSP: {drop_wdsp:.1} dB, musical {mn_wdsp:.2}; Seventy3: {drop:.1} dB, musical {mn:.2}");
+        assert!(drop > 15.0, "background only {drop:.1} dB down");
+        assert!(mn < 0.5 * mn_wdsp && mn < 0.6, "musical noise {mn:.2} (WDSP {mn_wdsp:.2})");
     }
 
     /// Compares the port with WDSP itself, sample by sample. Needs a build

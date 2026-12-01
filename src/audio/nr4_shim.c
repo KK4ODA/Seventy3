@@ -15,6 +15,10 @@ void* s73_nr4_new(uint32_t sample_rate, float frame_ms) {
   return specbleach_denoiser_initialize(sample_rate, frame_ms, 0u);
 }
 
+void* s73_nr4_new_ex(uint32_t sample_rate, float frame_ms, uint32_t flags) {
+  return specbleach_denoiser_initialize(sample_rate, frame_ms, flags);
+}
+
 void s73_nr4_free(void* nr) {
   if (nr) {
     specbleach_denoiser_free((specbleach_denoiser*)nr);
@@ -36,6 +40,48 @@ bool s73_nr4_configure(void* nr, float reduction_db, float smoothing, float whit
   p.tonal_reduction_gain = p.reduction_gain;
   p.smoothing_factor = smoothing;
   p.whitening_factor = whitening;
+  return specbleach_denoiser_load_parameters((specbleach_denoiser*)nr, &p, (uint32_t)sizeof(p));
+}
+
+/* Every libspecbleach setting NR4 can use (see specbleach_denoiser.h). */
+typedef struct S73Nr4Params {
+  float reduction_db;
+  float tonal_reduction_db;
+  float smoothing;
+  int smoothing_mode;
+  float dftt_strength;
+  float whitening;
+  int method;
+  float masking_depth;
+  float suppression_strength;
+  float aggressiveness;
+  bool transient_protection;
+  float noise_profile_scale;
+  float tonal_noise_profile_scale;
+  float reduction_blend;
+} S73Nr4Params;
+
+bool s73_nr4_configure_ex(void* nr, const S73Nr4Params* x) {
+  if (!nr || !x) {
+    return false;
+  }
+  SpecbleachDenoiserParameters p = specbleach_denoiser_get_default_parameters();
+  p.learn_noise = SPECBLEACH_LEARN_OFF;
+  p.adaptive_noise = true;
+  p.noise_estimation_method = (SpecbleachNoiseEstimationMethod)(x->method < 0 ? 0 : (x->method > 2 ? 2 : x->method));
+  p.reduction_gain = powf(10.0f, -fabsf(x->reduction_db) / 20.0f);
+  p.tonal_reduction_gain = powf(10.0f, -fabsf(x->tonal_reduction_db) / 20.0f);
+  p.smoothing_factor = x->smoothing;
+  p.smoothing_mode = (SpecbleachSmoothingMode)(x->smoothing_mode < 0 ? 0 : (x->smoothing_mode > 3 ? 3 : x->smoothing_mode));
+  p.dftt_strength = x->dftt_strength;
+  p.whitening_factor = x->whitening;
+  p.masking_depth = x->masking_depth;
+  p.suppression_strength = x->suppression_strength;
+  p.aggressiveness = x->aggressiveness;
+  p.transient_protection_enable = x->transient_protection;
+  p.noise_profile_scale = x->noise_profile_scale;
+  p.tonal_noise_profile_scale = x->tonal_noise_profile_scale;
+  p.reduction_blend = x->reduction_blend;
   return specbleach_denoiser_load_parameters((specbleach_denoiser*)nr, &p, (uint32_t)sizeof(p));
 }
 

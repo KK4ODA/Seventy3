@@ -39,7 +39,9 @@ attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
   Thetis-style chain: noise blanker, audio filter, auto-notch, AGC and four
   noise reducers: **NR1** (WDSP's LMS), **NR2** (WDSP's EMNR spectral NR,
   checked sample for sample against the original), **NR3** (RNNoise) and
-  **NR4** (libspecbleach). Muted while you transmit.
+  **NR4** (libspecbleach). NR2 and NR4 are tuned on real 80 m audio for a
+  smooth background without "musical" chirping (`tools/nr-bench`). Muted
+  while you transmit.
 - **Tune button** for an external antenna tuner: drops to 20 W (adjustable)
   in AM, sends a carrier for up to 10 s, then restores your power and mode.
 - **Calibration** for the RTL-SDR's crystal error and the rig's offsets.

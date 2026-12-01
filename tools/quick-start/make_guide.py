@@ -56,7 +56,7 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 STATUS_NOTE = (
     f"<b>Version {VERSION}</b> adds the radio's audio through the computer's speakers, with noise reduction, "
     "plus a Tune button and calibration for every mode. It has been used on a real TS-480 with a DigiRig; "
-    "updates 0.2.1 to 0.2.4 fixed faults found there in NR2, NR3 and the noise blanker, so use 0.2.4 or "
+    "updates 0.2.1 to 0.2.5 fixed faults found there and tuned NR2 and NR4 on real 80 m audio, so use 0.2.5 or "
     "later. If anything on your station doesn't match this guide, please report it (see the last page)."
 )
 
@@ -609,12 +609,15 @@ story += [
     KeepTogether([P("Noise reduction", h3), P(
         f"The four modes are the ones Thetis has, and each is checked with real speech: clean speech has to "
         f"come through intact. {ui('NR2')} (spectral, WDSP's EMNR) is the usual choice for SSB and takes "
-        f"10 to 20 dB off the noise. {ui('NR4')} (libspecbleach) is gentler and lets you set how many dB "
-        f"to take off. {ui('NR3')} (RNNoise, the same neural network as Thetis's NR3) is the quietest "
-        f"between words. On HF it often takes a voice for noise (a voice tuned 15 to 20 Hz off, or multipath "
-        f"echo, is enough), so its {ui('Voice guard')} (on by default) runs NR2 alongside and uses NR2's "
-        f"output wherever RNNoise would remove speech. {ui('NR1')} (adaptive LMS) is light and suits weak CW; "
-        f"it makes voices sound hollow. Delays: NR2 about 85 ms, NR3 90 ms (30 ms without the guard), NR4 65 ms."
+        f"about 18 dB off the noise. Seventy3 tunes NR2 and NR4 for HF: measured on real 80 m audio, the "
+        f"background stays a smooth hiss instead of chirping (\"R2D2\"). {ui('NR2 floor')} sets how far NR2 "
+        f"may go (lower is quieter but chirpier); {ui('Original')} gives exactly Thetis's NR2. {ui('NR4')} "
+        f"(libspecbleach) is gentler, about 10 dB. {ui('NR3')} (RNNoise, the same neural network as Thetis's "
+        f"NR3) is the quietest between words. On HF it often takes a voice for noise (a voice tuned 15 to 20 "
+        f"Hz off, or multipath echo, is enough), so its {ui('Voice guard')} (on by default) runs NR2 alongside "
+        f"and uses NR2's output wherever RNNoise would remove speech. {ui('NR1')} (adaptive LMS) is light and "
+        f"suits weak CW; it makes voices sound hollow. Delays: NR2 about 85 ms, NR3 90 ms (30 ms without the "
+        f"guard), NR4 92 ms."
     ), P(
         f"{ui('ANF')} notches out steady tones (a carrier, someone tuning up); it thins voices a little, so "
         f"leave it off otherwise. {ui('NB')} removes isolated clicks such as electric fences and static "
@@ -663,6 +666,8 @@ story += [
              f"in {ui('Settings' + SEP + 'Display')} (on by default) learns its shape whenever the span is 60 kHz or wider."],
             ["Noise warbles or pumps up in pauses", f"In {ui('Settings' + SEP + 'Audio')}, turn {ui('AGC')} off and set "
              f"NR2's noise estimate to {ui('MMSE')}."],
+            ["The background chirps (\"R2D2\") with NR2 or NR4", f"Update to 0.2.5 or later. In "
+             f"{ui('Settings' + SEP + 'Audio')}, raise {ui('NR2 floor')} (to -18 dB, say) or lower NR4's reduction."],
             ["The window doesn't open", f"Start Seventy3 with {mono('--opengl')} (step 2)."],
         ],
         [2.35 * inch, CONTENT_W - 2.35 * inch],

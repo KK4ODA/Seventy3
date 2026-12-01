@@ -9,7 +9,7 @@
 //! Real voices matter: RNNoise (NR3) rejects synthetic speech as noise.
 
 use super::blocks::{BandPass, NoiseBlanker, Resampler};
-use super::emnr::{Emnr, EmnrConfig};
+use super::emnr::{Emnr, EmnrConfig, EmnrTuning};
 use super::lms::Lms;
 use super::nr3::{GuardedNr3, Nr3};
 use super::nr4::{Nr4, Nr4Config};
@@ -78,7 +78,13 @@ fn make(p: Proc) -> Processor {
             (Box::new(move |b| x.process(b)), lat)
         }
         Proc::Nr2 => {
-            let mut x = Emnr::new(FS, EmnrConfig { npe_method: 1, ..EmnrConfig::default() });
+            // As the app runs it: MMSE noise estimate, Seventy3's tuning.
+            let cfg = EmnrConfig {
+                npe_method: 1,
+                tuning: EmnrTuning::seventy3(super::chain::NR2_FLOOR_DB),
+                ..EmnrConfig::default()
+            };
+            let mut x = Emnr::new(FS, cfg);
             let lat = x.latency();
             (Box::new(move |b| x.process(b)), lat)
         }
@@ -88,7 +94,11 @@ fn make(p: Proc) -> Processor {
             (Box::new(move |b| x.process(b)), lat)
         }
         Proc::Nr3Guard => {
-            let cfg = EmnrConfig { npe_method: 1, ..EmnrConfig::default() };
+            let cfg = EmnrConfig {
+                npe_method: 1,
+                tuning: EmnrTuning::seventy3(super::chain::NR2_FLOOR_DB),
+                ..EmnrConfig::default()
+            };
             let mut x = GuardedNr3::new(FS, cfg).expect("NR3");
             let lat = x.latency();
             (Box::new(move |b| x.process(b)), lat)

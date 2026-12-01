@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::blocks::{Agc, BandPass, NoiseBlanker};
-use super::emnr::{Emnr, EmnrConfig};
+use super::emnr::{Emnr, EmnrConfig, EmnrTuning};
 use super::lms::Lms;
 use super::nr3::{GuardedNr3, Nr3};
 use super::nr4::{Nr4, Nr4Config};
@@ -66,16 +66,31 @@ pub struct Nr2Settings {
     /// noise), and how much, percent.
     pub post2: bool,
     pub post2_level: f64,
+    /// WDSP's own constants, exactly as Thetis's NR2, instead of Seventy3's
+    /// tuning (see `EmnrTuning::seventy3`).
+    pub original: bool,
+    /// With Seventy3's tuning: the lowest gain, dB. Lower is a quieter
+    /// background with more "musical" noise.
+    pub floor_db: f64,
 }
 
+/// Default NR2 floor, dB.
+pub const NR2_FLOOR_DB: f64 = -21.0;
+
 impl Nr2Settings {
-    fn emnr(&self) -> EmnrConfig {
+    /// The NR2 configuration these settings make.
+    pub fn emnr(&self) -> EmnrConfig {
         EmnrConfig {
             gain_method: self.gain_method,
             npe_method: self.npe_method,
             ae_run: self.ae_filter,
             post2: self.post2,
             post2_level: self.post2_level,
+            tuning: if self.original {
+                EmnrTuning::default()
+            } else {
+                EmnrTuning::seventy3(self.floor_db.clamp(-40.0, -6.0))
+            },
         }
     }
 }
@@ -94,6 +109,8 @@ impl Default for Nr2Settings {
             ae_filter: d.ae_run,
             post2: d.post2,
             post2_level: d.post2_level,
+            original: false,
+            floor_db: NR2_FLOOR_DB,
         }
     }
 }
