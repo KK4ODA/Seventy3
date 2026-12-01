@@ -51,7 +51,12 @@ pub fn apply(ctx: &egui::Context) {
     for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         s.corner_radius = CornerRadius::same(5);
     }
-    ctx.set_visuals(v);
+    // Seventy3 has one look: dark. Without this, egui follows the system:
+    // on a Windows PC in light mode it swapped in its stock light theme
+    // (white buttons, black "strong" text on the dark panels).
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
 
     ctx.all_styles_mut(|style| {
         style.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
@@ -67,4 +72,26 @@ pub fn apply(ctx: &egui::Context) {
         // selecting.
         style.interaction.selectable_labels = false;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A system in light mode mustn't change the app's look.
+    #[test]
+    fn stays_dark_when_the_system_is_light() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        for _ in 0..2 {
+            let input = egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() };
+            let mut out = ctx.run_ui(input, |_| {});
+            out.textures_delta.clear();
+        }
+        assert_eq!(ctx.theme(), egui::Theme::Dark, "switched to the light theme");
+        let style = ctx.global_style();
+        assert!(style.visuals.dark_mode, "switched to a light theme");
+        assert_eq!(style.visuals.widgets.inactive.bg_fill, RAISED);
+        assert_eq!(style.visuals.override_text_color, Some(TEXT));
+    }
 }

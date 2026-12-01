@@ -13,6 +13,14 @@ manifest, so it is what the in-app "What's new" shows.
 - The "ADC overload" warning is clickable: each click lowers the RF gain one
   step (from Auto, to manual just below the default) and says what it is.
 
+### Fixed
+
+- On a Windows PC in light mode, buttons turned white and some text (the
+  span readout, for one) went black on the dark panels: the app followed
+  the system's light theme. It now always uses its own dark theme.
+- NR3's speech probability and pitch-helper use are available for
+  diagnostics (`examples/nr_file.rs` runs a recording through each NR).
+
 ## [0.2.3] - 2026-12-01
 
 ### Fixed

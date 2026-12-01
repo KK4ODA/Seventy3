@@ -77,6 +77,8 @@ pub struct Nr3 {
     inbuf: Vec<f32>,
     outbuf: Vec<f32>,
     pitch: PitchHelper,
+    /// RNNoise's speech probability for the latest frame, 0..1.
+    vad: f32,
 }
 
 /// Rebuilds a pitch region for audio that has none (see the module notes).
@@ -186,6 +188,7 @@ impl Nr3 {
             inbuf: vec![0.0; FRAME],
             outbuf: vec![0.0; FRAME],
             pitch: PitchHelper::new(3 * FRAME),
+            vad: 0.0,
         })
     }
 
@@ -194,6 +197,16 @@ impl Nr3 {
         let mut n = Nr3::new()?;
         n.pitch = PitchHelper::with(3 * FRAME, top_hz, gain);
         Some(n)
+    }
+
+    /// RNNoise's speech probability for the latest frame (diagnostics).
+    pub fn speech_probability(&self) -> f32 {
+        self.vad
+    }
+
+    /// How much of the pitch helper is in use, 0..1 (diagnostics).
+    pub fn pitch_helper(&self) -> f32 {
+        self.pitch.amount
     }
 
     /// Delay through NR3, samples: RNNoise's own two frames of delay plus
@@ -223,7 +236,7 @@ impl Nr3 {
         for (dst, src) in self.inbuf.iter_mut().zip(&self.pending) {
             *dst = src * SCALE;
         }
-        unsafe { rnnoise_process_frame(self.state, self.outbuf.as_mut_ptr(), self.inbuf.as_ptr()) };
+        self.vad = unsafe { rnnoise_process_frame(self.state, self.outbuf.as_mut_ptr(), self.inbuf.as_ptr()) };
         self.ready.extend(self.outbuf.iter().map(|v| v / SCALE));
         self.pending.clear();
     }
