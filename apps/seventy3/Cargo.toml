@@ -37,6 +37,7 @@ getrandom = "0.4"
 # Receive audio: the shared DSP engine and live audio I/O.
 s73-dsp.workspace = true
 s73-audio.workspace = true
+s73-eval.workspace = true
 
 [build-dependencies]
 embed-resource = "3"

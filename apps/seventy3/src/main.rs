@@ -12,6 +12,7 @@ Seventy3: panadapter and CAT control for the Kenwood TS-480
 Usage: seventy3 [options]
 
   --demo                 Run with a simulated rig and IF (no hardware needed)
+  --library              Open the recording library at start
   --opengl               Use the OpenGL renderer instead of Direct3D/Vulkan/Metal
   --help                 Show this help
 
@@ -37,6 +38,7 @@ fn main() -> eframe::Result {
                 launch.passthrough_args.push(arg);
             }
             "--updated" => launch.just_updated = true,
+            "--library" => launch.open_library = true,
             "--screenshot" => launch.screenshot = args.next().map(Into::into),
             "--screenshot-after" => {
                 if let Some(s) = args.next().and_then(|v| v.parse::<f64>().ok()) {

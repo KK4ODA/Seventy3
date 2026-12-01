@@ -117,6 +117,62 @@ pub fn read(path: &Path) -> Result<Audio, String> {
     Ok(Audio { rate: spec.sample_rate, channels: spec.channels, encoding, samples })
 }
 
+/// The format and length of a WAV file, without reading its samples.
+pub fn info(path: &Path) -> Result<(u32, u16, Encoding, u64), String> {
+    let r = hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let spec = r.spec();
+    let enc = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, 32) => Encoding::Float32,
+        (hound::SampleFormat::Int, 16) => Encoding::Pcm16,
+        (hound::SampleFormat::Int, 24) => Encoding::Pcm24,
+        (hound::SampleFormat::Int, 32) => Encoding::Pcm32,
+        (f, b) => return Err(format!("{}: unsupported WAV format ({f:?}, {b} bits)", path.display())),
+    };
+    Ok((spec.sample_rate, spec.channels, enc, u64::from(r.duration())))
+}
+
+/// Reads up to `max_frames` frames starting at `start_frame`, for long
+/// recordings that shouldn't be read whole.
+pub fn read_range(path: &Path, start_frame: u64, max_frames: u64) -> Result<Audio, String> {
+    let mut r = hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let spec = r.spec();
+    let err = |e: hound::Error| format!("{}: {e}", path.display());
+    let start = start_frame.min(u64::from(r.duration())) as u32;
+    r.seek(start).map_err(|e| format!("{}: {e}", path.display()))?;
+    let n = (max_frames.min(u64::from(r.duration() - start)) * u64::from(spec.channels)) as usize;
+    let (encoding, samples) = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, 32) => {
+            (Encoding::Float32, r.samples::<f32>().take(n).collect::<Result<Vec<_>, _>>().map_err(err)?)
+        }
+        (hound::SampleFormat::Int, 16) => (
+            Encoding::Pcm16,
+            r.samples::<i16>()
+                .take(n)
+                .map(|s| s.map(|v| f32::from(v) / 32_768.0))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?,
+        ),
+        (hound::SampleFormat::Int, 24) => (
+            Encoding::Pcm24,
+            r.samples::<i32>()
+                .take(n)
+                .map(|s| s.map(|v| v as f32 / 8_388_608.0))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?,
+        ),
+        (hound::SampleFormat::Int, 32) => (
+            Encoding::Pcm32,
+            r.samples::<i32>()
+                .take(n)
+                .map(|s| s.map(|v| (f64::from(v) / 2_147_483_648.0) as f32))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?,
+        ),
+        (f, b) => return Err(format!("{}: unsupported WAV format ({f:?}, {b} bits)", path.display())),
+    };
+    Ok(Audio { rate: spec.sample_rate, channels: spec.channels, encoding, samples })
+}
+
 /// Writes interleaved samples. Integer encodings round and clip to their
 /// range; float32 stores the values as they are (no clipping).
 pub fn write(path: &Path, rate: u32, channels: u16, encoding: Encoding, samples: &[f32]) -> Result<(), String> {
@@ -177,6 +233,17 @@ mod tests {
         let a = read(&p).unwrap();
         assert_eq!(a.samples, x);
         assert_eq!(a.rate, 44_100);
+    }
+
+    #[test]
+    fn reads_part_of_a_file() {
+        let x: Vec<f32> = (0..2000).map(|i| f32::from(i as i16) / 32_768.0).collect();
+        let p = tmp("range.wav");
+        write(&p, 8000, 2, Encoding::Pcm16, &x).unwrap();
+        assert_eq!(info(&p).unwrap(), (8000, 2, Encoding::Pcm16, 1000));
+        let a = read_range(&p, 100, 50).unwrap();
+        assert_eq!(a.samples[..], x[200..300]);
+        assert_eq!(read_range(&p, 990, 50).unwrap().samples.len(), 20);
     }
 
     #[test]

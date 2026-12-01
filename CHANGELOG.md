@@ -8,6 +8,24 @@ manifest, so it is what the in-app "What's new" shows.
 
 ### Added
 
+- **Recording.** REC in the toolbar records the receive audio into a library
+  (Documents\Seventy3\Recordings): *paired* (the audio before and after noise
+  reduction, sample-aligned, the default), *raw* (the sound card's own
+  samples), *processed* (what you hear) or *IQ + audio* (the IF tap as IQ as
+  well, 0 Hz at the dial). Each recording has a JSON sidecar with the
+  frequency, mode, the radio's AGC/NR/NB/preamp/attenuator/RF gain, your
+  station, the sound card and every DSP setting. Recording never makes the
+  audio wait for the disk, survives a crash with at most a second lost, and
+  stops cleanly when the disk is nearly full. **Last min** saves the minute
+  before you pressed it. Details: `docs/recordings.md`.
+- **Recording library** (toolbar > Library): search and filter, play
+  recordings as recorded or through the current noise reduction, mark
+  stretches (noise only, speech, CW, impulse noise, challenging, exclude)
+  on the waveform or have them suggested, classes, ratings and notes. Drop
+  WAV files on the window to import them.
+- Input channel choice for stereo sound cards (Settings > Audio).
+- `s73 recording list|import|repair|suggest`.
+
 - **`s73`, a command-line tool** that processes recordings with exactly the
   DSP engine the app uses (checked bit for bit against 0.2.5), validates NR
   profiles and prints the parameter schema: `s73 process`, `s73 batch`,

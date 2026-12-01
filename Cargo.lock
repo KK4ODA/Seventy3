@@ -3642,6 +3642,7 @@ version = "0.2.5"
 dependencies = [
  "fs4",
  "hound",
+ "log",
  "s73-dsp",
  "serde",
  "serde_json",
@@ -3830,6 +3831,7 @@ dependencies = [
  "rustfft",
  "s73-audio",
  "s73-dsp",
+ "s73-eval",
  "serde",
  "serde_json",
  "serialport",

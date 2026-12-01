@@ -1,5 +1,6 @@
 //! The Seventy3 window.
 
+pub mod library;
 pub mod palette;
 pub mod panadapter;
 pub mod settings;
@@ -31,6 +32,9 @@ use crate::sdr::synth::SynthSource;
 use crate::sdr::{IqSource, SdrHandle, SourceFactory};
 use crate::update::{self, UpdateState, Updater, UpdaterConfig};
 use panadapter::{PanAction, PanInput, PanState, Trace, TuneTracker};
+use s73_audio::{PrerollRequest, RecResult, RecordRequest};
+use s73_eval::recording::{self, AppInfo, Kind, Recording, RigSnapshot};
+use s73_eval::time::Utc;
 use settings::SettingsUi;
 use spots::SpotsState;
 use vfo::{VfoAction, VfoState};
@@ -47,6 +51,8 @@ pub struct LaunchOptions {
     /// Initial dial frequency for the demo rig.
     pub demo_freq_hz: Option<u64>,
     pub zoom: Option<u32>,
+    /// Open the recording library at start.
+    pub open_library: bool,
     /// Options to pass on when restarting after an update.
     pub passthrough_args: Vec<String>,
     /// This run was started by an update; say so.
@@ -147,6 +153,26 @@ pub struct App {
     screenshot: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
     /// The app icon, for the top bar (loaded on first use).
     logo: Option<egui::TextureHandle>,
+
+    library: library::LibraryUi,
+    /// The last recording result already reported.
+    rec_seen: Option<RecResult>,
+    /// When the rig's receive settings were last read (for metadata).
+    rig_settings_at: Option<Instant>,
+    /// Files dropped on the window, being imported.
+    import_rx: Option<std::sync::mpsc::Receiver<(usize, Vec<String>)>>,
+    /// An IQ + audio recording whose two halves are still being closed.
+    iq_merge: Option<IqMerge>,
+}
+
+/// The audio and IQ halves of an IQ recording, merged into one sidecar once
+/// both files are closed.
+struct IqMerge {
+    iq_path: PathBuf,
+    dial_hz: Option<u64>,
+    sdr_device: String,
+    audio: Option<RecResult>,
+    iq: Option<Result<crate::sdr::iqrec::IqDone, String>>,
 }
 
 /// The receiver settings to run with: while transmitting, the IF tap sees
@@ -230,6 +256,16 @@ fn audio_settings(s: &Settings, launch: &LaunchOptions, data_mode: bool) -> Audi
     a
 }
 
+/// `1:05` or `1:02:03`.
+fn fmt_elapsed(s: f64) -> String {
+    let s = s as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
 fn percentile(values: &[f32], q: f32) -> f32 {
     let mut v: Vec<f32> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.is_empty() {
@@ -281,6 +317,7 @@ impl App {
         if let Some(exe) = &exe {
             update::clean_up_after_update(exe.clone());
         }
+        let open_library = launch.open_library;
         let updater = Updater::spawn(UpdaterConfig { exe: exe.clone(), ..UpdaterConfig::default() }, notify.clone());
         let mut toasts = Vec::new();
         if launch.just_updated {
@@ -330,7 +367,233 @@ impl App {
             screenshot_requested: false,
             screenshot: Arc::new(Mutex::new(None)),
             logo: None,
+            library: {
+                let mut l = library::LibraryUi::default();
+                l.open = open_library;
+                l
+            },
+            rec_seen: None,
+            rig_settings_at: None,
+            import_rx: None,
+            iq_merge: None,
         }
+    }
+
+    // ---- recording -------------------------------------------------------------
+
+    fn library_dir(&self) -> PathBuf {
+        self.settings.audio.recording.library_dir()
+    }
+
+    /// Metadata for a new recording: the radio, the station and the app.
+    fn recording_meta(&self, rig: &RigState, kind: Kind) -> Recording {
+        let app = AppInfo { product: "Seventy3".into(), version: env!("CARGO_PKG_VERSION").into() };
+        let mut m = Recording::new(app, Utc::now(), kind);
+        if rig.connected && rig.freq_hz > 0 {
+            let mut settings = rig.settings.clone();
+            if let Some(pb) = rig.passband() {
+                settings.insert("passband_hz".into(), format!("{:.0} to {:.0}", pb.low_hz, pb.high_hz));
+            }
+            let model = if self.settings.demo {
+                "TS-480 (simulated)".to_string()
+            } else {
+                match rig.rig_id {
+                    Some(id) if id == crate::rig::protocol::TS480_ID => "TS-480".to_string(),
+                    Some(id) => format!("Kenwood ID{id:03}"),
+                    None => String::new(),
+                }
+            };
+            m.rig = Some(RigSnapshot {
+                model,
+                freq_hz: Some(rig.freq_hz),
+                band: band_for(rig.freq_hz).map(|b| format!("{}m", b.name)),
+                mode: rig.mode.map(|m| m.label().to_string()),
+                settings,
+            });
+        }
+        let st = &self.library.station;
+        if *st != recording::Station::default() {
+            m.station = Some(st.clone());
+        }
+        m
+    }
+
+    fn start_recording(&mut self, rig: &RigState) {
+        let kind = self.settings.audio.recording.kind;
+        self.rig.read_settings();
+        let meta = self.recording_meta(rig, kind);
+        let mut stem = None;
+        if kind == Kind::Iq {
+            if self.iq_merge.is_some() {
+                self.toast("Still closing the last IQ recording", theme::WARN);
+                return;
+            }
+            // Both halves share a name, chosen here.
+            let now = Utc::now();
+            let dir = self.library_dir().join(now.month());
+            let _ = std::fs::create_dir_all(&dir);
+            let freq = (rig.connected && rig.freq_hz > 0).then_some(rig.freq_hz);
+            let s = recording::new_stem(&dir, now, freq, rig.mode.map(|m| m.label()));
+            let iq_path = dir.join(format!("{s}_iq.wav"));
+            self.sdr.start_iq(crate::sdr::iqrec::IqRequest {
+                path: iq_path.clone(),
+                correction_hz: self.settings.sdr.if_map.correction(rig.mode),
+            });
+            self.iq_merge = Some(IqMerge {
+                iq_path,
+                dial_hz: freq,
+                sdr_device: self.sdr.status().description,
+                audio: None,
+                iq: None,
+            });
+            stem = Some(s);
+        }
+        self.audio.start_recording(RecordRequest { dir: self.library_dir(), kind, max_s: None, stem, meta });
+    }
+
+    fn stop_recording(&mut self) {
+        self.audio.stop_recording();
+        if self.iq_merge.is_some() {
+            self.sdr.stop_iq();
+        }
+    }
+
+    /// Finishes an IQ + audio recording once both files are closed: adds the
+    /// IQ stream to the audio's sidecar.
+    fn merge_iq(&mut self, audio_recording: bool) {
+        let Some(m) = self.iq_merge.as_mut() else { return };
+        if m.iq.is_none() {
+            m.iq = self.sdr.take_iq_result();
+        }
+        if m.audio.is_some() && !audio_recording && self.sdr.status().iq_recording {
+            // The audio stopped by itself (time limit, sound card gone).
+            self.sdr.stop_iq();
+        }
+        let (Some(audio), Some(iq)) = (&m.audio, &m.iq) else { return };
+        let result = (|| -> Result<(), String> {
+            let iq = iq.as_ref().map_err(|e| format!("IQ: {e}"))?;
+            if audio.sidecar.as_os_str().is_empty() {
+                let _ = std::fs::remove_file(&m.iq_path);
+                return Err("the audio half didn't start, so the IQ was discarded".into());
+            }
+            let mut rec = recording::load(&audio.sidecar)?;
+            let started = rec.started().ok_or("bad start time")?;
+            rec.streams.push(recording::Stream {
+                role: recording::Role::Iq,
+                files: iq
+                    .status
+                    .files
+                    .iter()
+                    .filter_map(|f| f.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .collect(),
+                rate: iq.rate,
+                channels: 2,
+                encoding: s73_eval::wav::Encoding::Float32,
+                frames: iq.status.frames,
+                dropouts: iq.status.dropouts.clone(),
+                start_offset_s: iq.started.seconds_since(started),
+                latency_samples: None,
+                center_hz: m.dial_hz.map(|f| f as f64),
+            });
+            rec.sdr = Some(recording::SdrInfo {
+                device: m.sdr_device.clone(),
+                sample_rate: iq.sample_rate,
+                if_hz: iq.if_hz,
+                gain_db: iq.gain_db,
+                chain: iq.chain.clone(),
+            });
+            rec.kind = Kind::Iq;
+            recording::save(&audio.sidecar, &rec)
+        })();
+        if let Err(e) = result {
+            self.toast(format!("IQ recording: {e}"), theme::WARN);
+        }
+        self.iq_merge = None;
+        self.library.rescan_wanted = true;
+    }
+
+    fn save_last_minute(&mut self, rig: &RigState) {
+        let meta = self.recording_meta(rig, Kind::Raw);
+        self.audio.save_preroll(PrerollRequest { dir: self.library_dir(), meta });
+    }
+
+    /// Keeps the radio's receive settings fresh for recording metadata, and
+    /// reports recordings as they finish.
+    fn recording_housekeeping(&mut self, rig: &RigState, status: &s73_audio::AudioStatus) {
+        if rig.connected && self.rig_settings_at.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+            self.rig_settings_at = Some(Instant::now());
+            self.rig.read_settings();
+        }
+        if !rig.connected {
+            self.rig_settings_at = None;
+        }
+        if status.last_recording.is_some() && status.last_recording != self.rec_seen {
+            self.rec_seen = status.last_recording.clone();
+            if let Some(m) = self.iq_merge.as_mut()
+                && m.audio.is_none()
+            {
+                m.audio = self.rec_seen.clone();
+            }
+            if let Some(r) = &self.rec_seen {
+                let (text, color) = match (&r.error, r.ended) {
+                    (Some(e), _) => (format!("Recording: {e}"), theme::WARN),
+                    (None, s73_eval::writer::Ended::DiskFull) => {
+                        ("Recording stopped: the disk is nearly full".into(), theme::WARN)
+                    }
+                    (None, s73_eval::writer::Ended::DeviceLost) => (
+                        format!("Recording stopped: the sound card went away ({:.0} s kept)", r.duration_s),
+                        theme::WARN,
+                    ),
+                    (None, _) => (format!("Saved a {:.0} s recording to the library", r.duration_s), theme::OK),
+                };
+                self.toast(text, color);
+            }
+            self.library.rescan_wanted = true;
+        }
+        self.merge_iq(status.recording.is_some());
+        if let Some(rx) = &self.import_rx
+            && let Ok((n, errors)) = rx.try_recv()
+        {
+            self.import_rx = None;
+            if errors.is_empty() {
+                self.toast(format!("Imported {n} file(s) into the library"), theme::OK);
+            } else {
+                self.toast(format!("Import: {}", errors.join("; ")), theme::WARN);
+            }
+            self.library.rescan_wanted = true;
+            self.library.open = true;
+        }
+    }
+
+    /// WAV files dropped on the window go into the library.
+    fn import_dropped(&mut self, ctx: &egui::Context) {
+        let files: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")))
+                .collect()
+        });
+        if files.is_empty() || self.import_rx.is_some() {
+            return;
+        }
+        let root = self.library_dir();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let app = AppInfo { product: "Seventy3".into(), version: env!("CARGO_PKG_VERSION").into() };
+            let mut errors = Vec::new();
+            let mut n = 0;
+            for f in files {
+                match recording::import_wav(&f, &root, app.clone()) {
+                    Ok(_) => n += 1,
+                    Err(e) => errors.push(e),
+                }
+            }
+            let _ = tx.send((n, errors));
+        });
+        self.import_rx = Some(rx);
     }
 
     fn toast(&mut self, text: impl Into<String>, color: Color32) {
@@ -835,7 +1098,7 @@ impl App {
         }
     }
 
-    fn tool_bar(&mut self, ui: &mut Ui) {
+    fn tool_bar(&mut self, ui: &mut Ui, rig: &RigState) {
         // Narrow windows drop the least-used controls instead of overlapping.
         let width = ui.available_width();
         ui.horizontal(|ui| {
@@ -898,11 +1161,14 @@ impl App {
 
             ui.separator();
             self.audio_controls(ui, width);
+            self.record_controls(ui, width, rig);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Settings").clicked() {
                     self.settings_ui.open = !self.settings_ui.open;
                 }
+                ui.toggle_value(&mut self.library.open, "Library")
+                    .on_hover_text("Your recordings: listen, label, mark");
                 ui.toggle_value(&mut self.settings.spots_panel, "Spots");
                 if self.settings.demo {
                     ui.label(RichText::new(" DEMO ").strong().color(theme::BG).background_color(theme::WARN));
@@ -936,6 +1202,61 @@ impl App {
                 ui.toggle_value(&mut a.dsp.nb, "NB").on_hover_text("Noise blanker: removes clicks and pops");
             }
         });
+    }
+
+    /// REC (start/stop, with the time and size while recording) and "save
+    /// the last minute".
+    fn record_controls(&mut self, ui: &mut Ui, width: f32, rig: &RigState) {
+        let st = self.audio.status();
+        let running = st.running && st.playing.is_none();
+        if let Some(r) = &st.recording {
+            let text = format!("● {}  {:.0} MB", fmt_elapsed(r.elapsed_s), r.bytes as f64 / 1e6);
+            let b = egui::Button::new(RichText::new(text).monospace().strong().color(Color32::WHITE)).fill(theme::TX);
+            let mut hover = format!("Recording ({}). Click to stop.", r.kind.label());
+            if r.dropouts > 0 {
+                hover.push_str(&format!("\n{} gap(s): the disk is falling behind", r.dropouts));
+            }
+            if self.sdr.status().iq_recording {
+                hover.push_str("\nRecording the IF as IQ too");
+            }
+            if ui.add(b).on_hover_text(hover).clicked() {
+                self.stop_recording();
+            }
+        } else {
+            let kind = self.settings.audio.recording.kind;
+            let resp = ui
+                .add_enabled(running, egui::Button::new(RichText::new("● REC").color(theme::TX)))
+                .on_hover_text(format!("Record the receive audio ({}). Right-click for the other kinds.", kind.label()))
+                .on_disabled_hover_text("Turn the audio on to record");
+            if resp.clicked() {
+                self.start_recording(rig);
+            }
+            resp.context_menu(|ui| {
+                ui.label(RichText::new("Record").color(theme::TEXT_DIM));
+                for (k, what) in [
+                    (Kind::Paired, "Input and processed, side by side (best for tuning NR)"),
+                    (Kind::Raw, "The sound card's own samples"),
+                    (Kind::Processed, "What you hear"),
+                    (Kind::Iq, "Receiver IQ plus input and processed audio"),
+                ] {
+                    if ui.radio(kind == k, format!("{}: {what}", k.label())).clicked() {
+                        self.settings.audio.recording.kind = k;
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if width > 1250.0 {
+            let have = st.preroll_s >= 5.0;
+            if ui
+                .add_enabled(running && have && st.recording.is_none(), egui::Button::new("⟲ Last min"))
+                .on_hover_text("Save the last minute of receive audio, for that signal you wish you'd recorded")
+                .on_disabled_hover_text("Seventy3 keeps the last minute while the audio is on")
+                .clicked()
+            {
+                self.save_last_minute(rig);
+            }
+        }
     }
 
     fn status_bar(&mut self, ui: &mut Ui, rig: &RigState) {
@@ -1493,7 +1814,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(12, 5))
                     .stroke(Stroke::new(1.0, theme::BORDER)),
             )
-            .show(ui, |ui| self.tool_bar(ui));
+            .show(ui, |ui| self.tool_bar(ui, &rig));
         if self.show_update_banner() {
             egui::Panel::top("update")
                 .frame(
@@ -1583,6 +1904,15 @@ impl eframe::App for App {
             &mut updates_view,
         );
         let (check_now, install) = (updates_view.check_now, updates_view.install);
+        self.recording_housekeeping(&rig, &audio_status);
+        self.import_dropped(&ctx);
+        let root = self.library_dir();
+        for action in self.library.show(&ctx, &root, &audio_status, audio_status.recording.is_some()) {
+            match action {
+                library::Action::Play(req) => self.audio.play(req),
+                library::Action::StopPlayback => self.audio.stop_playback(),
+            }
+        }
         if check_now {
             self.update_dismissed = false;
             self.updater.check_now();

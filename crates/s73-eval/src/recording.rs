@@ -278,7 +278,7 @@ impl Default for Labels {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
     pub product: String,
     pub version: String,
@@ -311,6 +311,9 @@ pub struct Recording {
     pub sdr: Option<SdrInfo>,
     #[serde(default)]
     pub labels: Labels,
+    /// Fields from a newer version or another tool, kept as they are.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Recording {
@@ -339,6 +342,7 @@ impl Recording {
             dsp_changes: Vec::new(),
             sdr: None,
             labels: Labels::default(),
+            extra: BTreeMap::new(),
         }
     }
 
@@ -652,6 +656,83 @@ pub fn recover(root: &Path) -> Recovered {
     out
 }
 
+/// Copies a WAV file into the library with a sidecar, so recordings made
+/// elsewhere can be labelled and used like Seventy3's own. Returns the new
+/// sidecar.
+pub fn import_wav(src: &Path, root: &Path, app: AppInfo) -> Result<PathBuf, String> {
+    let (rate, channels, encoding, frames) = crate::wav::info(src)?;
+    let modified = std::fs::metadata(src)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| Utc::from_unix_ms(d.as_millis() as i64 - (frames * 1000 / u64::from(rate.max(1))) as i64))
+        .unwrap_or_else(Utc::now);
+    let dir = root.join(modified.month());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let stem = new_stem(&dir, modified, None, None);
+    let name = format!("{stem}_dev.wav");
+    std::fs::copy(src, dir.join(&name)).map_err(|e| format!("{}: {e}", src.display()))?;
+    let mut rec = Recording::new(app, modified, Kind::Raw);
+    rec.ended = Ended::User;
+    rec.streams.push(Stream {
+        role: Role::Device,
+        files: vec![name],
+        rate,
+        channels,
+        encoding,
+        frames,
+        dropouts: Vec::new(),
+        start_offset_s: 0.0,
+        latency_samples: None,
+        center_hz: None,
+    });
+    let original = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    rec.audio =
+        Some(AudioSource { device: format!("imported from {original}"), rate, channels, ..AudioSource::default() });
+    rec.labels.title = src.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let sidecar = dir.join(format!("{stem}.json"));
+    save(&sidecar, &rec)?;
+    Ok(sidecar)
+}
+
+/// Deletes a recording: its sidecar and every file it lists.
+pub fn delete(entry: &Entry) -> Result<(), String> {
+    for f in entry.rec.streams.iter().flat_map(|s| &s.files) {
+        if safe_file_name(f) {
+            let p = entry.file(f);
+            if p.exists() {
+                std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+        }
+    }
+    std::fs::remove_file(&entry.sidecar).map_err(|e| format!("{}: {e}", entry.sidecar.display()))
+}
+
+/// The stream to listen to or evaluate: the 48 kHz input if there is one,
+/// else what the sound card gave.
+pub fn preferred_source(rec: &Recording) -> Option<&Stream> {
+    rec.stream(Role::Input).or_else(|| rec.stream(Role::Device))
+}
+
+/// Shows a file or folder in the system's file manager.
+pub fn reveal(path: &Path) {
+    let r = if cfg!(windows) {
+        if path.is_file() {
+            std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
+        } else {
+            std::process::Command::new("explorer").arg(path).spawn()
+        }
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(path).spawn()
+    } else {
+        let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+        std::process::Command::new("xdg-open").arg(dir).spawn()
+    };
+    if let Err(e) = r {
+        log::warn!("couldn't open {}: {e}", path.display());
+    }
+}
+
 /// The station file in the library folder.
 pub fn station_path(root: &Path) -> PathBuf {
     root.join("station.json")
@@ -782,6 +863,13 @@ mod tests {
         assert_eq!(load(&p).unwrap(), r);
         assert_eq!(r.segments_of(SegKind::NoiseOnly), vec![(0.1, 0.5)]);
 
+        // Fields this version doesn't know survive a load and save.
+        let text = r.to_json().replacen('{', "{\n  \"future_field\": {\"x\": 1},", 1);
+        std::fs::write(&p, text).unwrap();
+        let back = load(&p).unwrap();
+        save(&p, &back).unwrap();
+        assert_eq!(load(&p).unwrap().extra["future_field"], serde_json::json!({"x": 1}));
+
         let mut bad = r.clone();
         bad.streams[0].files[0] = "../../secret.wav".into();
         bad.labels.rating = Some(9);
@@ -803,6 +891,26 @@ mod tests {
         assert_eq!(s.entries.len(), 1);
         assert_eq!(s.errors.len(), 1);
         assert!(s.entries[0].problems.iter().any(|p| p.contains("missing")));
+    }
+
+    #[test]
+    fn imports_and_deletes() {
+        let d = dir("import");
+        let src = d.join("outside.wav");
+        crate::wav::write(&src, 44_100, 2, Encoding::Pcm16, &vec![0.25; 4410 * 2]).unwrap();
+        let lib = d.join("lib");
+        let side = import_wav(&src, &lib, AppInfo { product: "t".into(), version: "0".into() }).unwrap();
+        let s = scan(&lib);
+        assert_eq!(s.entries.len(), 1);
+        let e = &s.entries[0];
+        assert!(e.problems.is_empty(), "{:?}", e.problems);
+        assert_eq!(e.rec.labels.title, "outside");
+        assert!((e.rec.duration_s() - 0.1).abs() < 1e-9);
+        assert_eq!(preferred_source(&e.rec).unwrap().role, Role::Device);
+        delete(e).unwrap();
+        assert!(!side.exists());
+        assert!(scan(&lib).entries.is_empty());
+        assert!(src.exists(), "the original stays");
     }
 
     #[test]

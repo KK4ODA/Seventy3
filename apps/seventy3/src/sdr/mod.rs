@@ -2,6 +2,7 @@
 //! (or the demo generator), runs the spectrum chain and hands finished
 //! spectrum frames to the UI.
 
+pub mod iqrec;
 pub mod rtl;
 pub mod synth;
 
@@ -83,6 +84,8 @@ pub struct SdrStatus {
     pub overload: bool,
     /// Frames the UI was too slow to take.
     pub dropped_frames: u64,
+    /// IQ is being recorded.
+    pub iq_recording: bool,
 }
 
 /// Samples read in one go, and how many of them were clipped.
@@ -105,13 +108,18 @@ pub type SourceFactory = Box<dyn FnMut(&SdrSettings, u32) -> Result<Box<dyn IqSo
 
 pub enum SdrCommand {
     Configure(SdrSettings),
+    StartIq(iqrec::IqRequest),
+    StopIq,
     Shutdown,
 }
+
+type IqSlot = Arc<Mutex<Option<Result<iqrec::IqDone, String>>>>;
 
 pub struct SdrHandle {
     tx: Sender<SdrCommand>,
     frames: Receiver<SpectrumFrame>,
     status: Arc<Mutex<SdrStatus>>,
+    iq_done: IqSlot,
     done: Receiver<()>,
 }
 
@@ -122,14 +130,30 @@ impl SdrHandle {
         let (done_tx, done) = mpsc::channel();
         let status = Arc::new(Mutex::new(SdrStatus::default()));
         let thread_status = status.clone();
+        let iq_done: IqSlot = Arc::new(Mutex::new(None));
+        let thread_iq = iq_done.clone();
         std::thread::Builder::new()
             .name("sdr".into())
             .spawn(move || {
-                run(factory, rx, frame_tx, thread_status, notify, settings);
+                run(factory, rx, frame_tx, thread_status, thread_iq, notify, settings);
                 let _ = done_tx.send(());
             })
             .expect("spawn sdr thread");
-        SdrHandle { tx, frames, status, done }
+        SdrHandle { tx, frames, status, iq_done, done }
+    }
+
+    /// Starts recording the IF as IQ (see `iqrec`).
+    pub fn start_iq(&self, req: iqrec::IqRequest) {
+        let _ = self.tx.send(SdrCommand::StartIq(req));
+    }
+
+    pub fn stop_iq(&self) {
+        let _ = self.tx.send(SdrCommand::StopIq);
+    }
+
+    /// The last IQ recording, once its file is closed (or why it couldn't start).
+    pub fn take_iq_result(&self) -> Option<Result<iqrec::IqDone, String>> {
+        self.iq_done.lock().ok().and_then(|mut s| s.take())
     }
 
     pub fn configure(&self, settings: SdrSettings) {
@@ -159,21 +183,39 @@ fn lock(s: &Mutex<SdrStatus>) -> MutexGuard<'_, SdrStatus> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Closes an IQ recording on a thread of its own (the receiver mustn't wait
+/// for the disk), reporting to `slot`.
+fn finish_iq(rec: Option<iqrec::IqRecorder>, why: s73_eval::writer::Ended, slot: &IqSlot, status: &Mutex<SdrStatus>) {
+    let Some(rec) = rec else { return };
+    lock(status).iq_recording = false;
+    let slot = slot.clone();
+    std::thread::spawn(move || {
+        let done = rec.finish(why);
+        if let Ok(mut s) = slot.lock() {
+            *s = Some(Ok(done));
+        }
+    });
+}
+
 fn run(
     mut factory: SourceFactory,
     rx: Receiver<SdrCommand>,
     frames: SyncSender<SpectrumFrame>,
     status: Arc<Mutex<SdrStatus>>,
+    iq_slot: IqSlot,
     notify: Notify,
     mut settings: SdrSettings,
 ) {
+    use s73_eval::writer::Ended;
     let mut generation = 0u64;
+    let mut iq: Option<iqrec::IqRecorder> = None;
     'open: loop {
         let mut tuner_hz = settings.tuner_hz();
         let mut source = match factory(&settings, tuner_hz) {
             Ok(s) => s,
             Err(e) => {
                 log::warn!("SDR: {e}");
+                finish_iq(iq.take(), Ended::DeviceLost, &iq_slot, &status);
                 {
                     let mut st = lock(&status);
                     st.running = false;
@@ -184,7 +226,12 @@ fn run(
                 match rx.recv_timeout(Duration::from_secs(2)) {
                     Ok(SdrCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
                     Ok(SdrCommand::Configure(s)) => settings = s,
-                    Err(RecvTimeoutError::Timeout) => {}
+                    Ok(SdrCommand::StartIq(_)) => {
+                        if let Ok(mut s) = iq_slot.lock() {
+                            *s = Some(Err("the IF receiver isn't running".into()));
+                        }
+                    }
+                    Ok(SdrCommand::StopIq) | Err(RecvTimeoutError::Timeout) => {}
                 }
                 continue 'open;
             }
@@ -197,6 +244,7 @@ fn run(
                 description: source.describe(),
                 gains_tenths_db: source.gains_tenths_db(),
                 dropped_frames: st.dropped_frames,
+                iq_recording: iq.is_some(),
                 ..SdrStatus::default()
             };
         }
@@ -211,15 +259,37 @@ fn run(
         loop {
             loop {
                 match rx.try_recv() {
-                    Ok(SdrCommand::Shutdown) | Err(TryRecvError::Disconnected) => return,
+                    Ok(SdrCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
+                        finish_iq(iq.take(), Ended::Shutdown, &iq_slot, &status);
+                        return;
+                    }
                     Err(TryRecvError::Empty) => break,
+                    Ok(SdrCommand::StartIq(req)) => {
+                        finish_iq(iq.take(), Ended::User, &iq_slot, &status);
+                        match iqrec::IqRecorder::start(&req, &settings, tuner_hz) {
+                            Ok(r) => {
+                                log::info!("IQ recording to {}", req.path.display());
+                                iq = Some(r);
+                                lock(&status).iq_recording = true;
+                            }
+                            Err(e) => {
+                                if let Ok(mut s) = iq_slot.lock() {
+                                    *s = Some(Err(e));
+                                }
+                            }
+                        }
+                    }
+                    Ok(SdrCommand::StopIq) => finish_iq(iq.take(), Ended::User, &iq_slot, &status),
                     Ok(SdrCommand::Configure(new)) => {
                         if new.sample_rate != settings.sample_rate || new.device_index != settings.device_index {
+                            finish_iq(iq.take(), Ended::DeviceLost, &iq_slot, &status);
                             settings = new;
                             continue 'open;
                         }
                         let mut result = Ok(());
                         if new.tuner_hz() != tuner_hz {
+                            // The IQ's frequency mapping would no longer hold.
+                            finish_iq(iq.take(), Ended::DeviceLost, &iq_slot, &status);
                             tuner_hz = new.tuner_hz();
                             result = source.tune(tuner_hz);
                         }
@@ -243,6 +313,7 @@ fn run(
                 Ok(stats) => stats,
                 Err(e) => {
                     log::warn!("SDR read failed: {e}");
+                    finish_iq(iq.take(), Ended::DeviceLost, &iq_slot, &status);
                     {
                         let mut st = lock(&status);
                         st.running = false;
@@ -263,6 +334,12 @@ fn run(
                 clip_window = (Instant::now(), 0);
             }
 
+            if let Some(r) = iq.as_mut() {
+                r.push(&block);
+                if r.has_stopped() {
+                    finish_iq(iq.take(), Ended::Error, &iq_slot, &status);
+                }
+            }
             chain.process(std::mem::take(&mut block), &mut out);
             if !out.is_empty() {
                 let mut dropped = 0;

@@ -461,6 +461,17 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
             refresh = ui.button("⟳").on_hover_text("Look for sound cards again").clicked();
         });
         ui.end_row();
+        if status.input_format.is_some_and(|(_, ch)| ch > 1) {
+            ui.label("Channel");
+            egui::ComboBox::from_id_salt("audio_ch").selected_text(a.channel.label()).width(140.0).show_ui(ui, |ui| {
+                for c in s73_dsp::blocks::ChannelSel::ALL {
+                    ui.selectable_value(&mut a.channel, c, c.label());
+                }
+            })
+            .response
+            .on_hover_text("Which channel of the sound card carries the rig's audio. The DigiRig sends the same audio on both.");
+            ui.end_row();
+        }
         ui.label("Speakers");
         device_combo(ui, "audio_out", &mut a.output_device, "Automatic (system default)", &outputs);
         ui.end_row();
@@ -671,6 +682,53 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         "NR1: light, for weak CW and SSB. NR2: Thetis's spectral NR, the usual choice for SSB. \
          NR3: neural-network voice denoiser, quietest between words. NR4: adaptive spectral, \
          adjustable strength.",
+    );
+
+    ui.add_space(10.0);
+    ui.label(RichText::new("Recording").strong());
+    let r = &mut a.recording;
+    egui::Grid::new("audio_rec").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label("Folder");
+        ui.horizontal(|ui| {
+            let default = s73_eval::recording::default_recordings_dir();
+            ui.add(
+                egui::TextEdit::singleline(&mut r.dir).hint_text(default.display().to_string()).desired_width(230.0),
+            );
+            if !r.dir.is_empty() && ui.small_button("Default").clicked() {
+                r.dir.clear();
+            }
+        });
+        ui.end_row();
+        ui.label("REC records");
+        egui::ComboBox::from_id_salt("rec_kind").selected_text(r.kind.label()).width(140.0).show_ui(ui, |ui| {
+            use s73_eval::recording::Kind;
+            for (k, what) in [
+                (Kind::Paired, "Input and processed audio, side by side"),
+                (Kind::Raw, "The sound card's own samples"),
+                (Kind::Processed, "What you hear"),
+                (Kind::Iq, "Receiver IQ plus input and processed audio"),
+            ] {
+                ui.selectable_value(&mut r.kind, k, k.label()).on_hover_text(what);
+            }
+        });
+        ui.end_row();
+        ui.label("Stop after");
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut r.max_minutes).range(0..=1440).suffix(" min"));
+            hint(ui, if r.max_minutes == 0 { "no limit" } else { "" });
+        });
+        ui.end_row();
+        ui.label("Keep");
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut r.preroll_s).range(0..=300).suffix(" s"));
+            hint(ui, "for \"Last min\" (about 12 MB of memory a minute)");
+        });
+        ui.end_row();
+    });
+    hint(
+        ui,
+        "Paired recordings keep the audio before and after noise reduction, sample-aligned, so \
+         settings can be compared and tuned on real band conditions later.",
     );
 }
 

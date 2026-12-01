@@ -12,6 +12,7 @@ use std::time::Instant;
 use s73_dsp::chain::{BLOCK, Chain, RATE};
 use s73_dsp::params::{Issue, Params, Severity};
 use s73_dsp::profile::{self, Profile, Validated};
+use s73_eval::recording;
 use s73_eval::wav::{self, ChannelSel, Encoding};
 use serde_json::{Value, json};
 
@@ -29,11 +30,17 @@ USAGE:
   s73 process --profile <profile> --in <in.wav> --out <out.wav>
               [--align] [--channel mix|left|right] [--encoding float32|pcm16|pcm24]
   s73 batch --profile <profile> --out <dir> [--align] [--channel ...] <in.wav>...
+  s73 recording list [--dir <library>]
+  s73 recording import [--dir <library>] <file.wav>...
+  s73 recording repair [--dir <library>]
+  s73 recording suggest [--channel ...] <file.wav | recording.json>
 
 <profile> is a profile file or a factory profile id (see `s73 profile list`).
 Processing runs at 48 kHz in 480-sample blocks; other input rates are converted
 with the same resampler as the live engine. --align moves the output earlier by
-the chain's latency so it lines up with the input.";
+the chain's latency so it lines up with the input. The recording library is
+Documents/Seventy3/Recordings unless --dir says otherwise; `suggest` prints
+noise-only, speech and impulse stretches for a person to check.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,6 +71,7 @@ fn main() -> ExitCode {
         ["profile", "diff", a, b] => diff(a, b),
         ["process", rest @ ..] => process_cmd(rest),
         ["batch", rest @ ..] => batch_cmd(rest),
+        ["recording", rest @ ..] => recording_cmd(rest),
         ["help"] | ["--help"] | ["-h"] | [] => {
             println!("{USAGE}");
             Ok(())
@@ -163,6 +171,85 @@ fn diff(a: &str, b: &str) -> Result<(), String> {
 }
 
 /// The value after `name` in `args`, if given.
+fn library(args: &[&str]) -> Result<PathBuf, String> {
+    Ok(opt(args, "--dir")?.map(PathBuf::from).unwrap_or_else(recording::default_recordings_dir))
+}
+
+fn recording_cmd(args: &[&str]) -> Result<(), String> {
+    let app = recording::AppInfo { product: "s73".into(), version: env!("CARGO_PKG_VERSION").into() };
+    match args.first().copied() {
+        Some("list") => {
+            let s = recording::scan(&library(args)?);
+            let list: Vec<Value> = s
+                .entries
+                .iter()
+                .map(|e| {
+                    let rig = e.rec.rig.as_ref();
+                    json!({
+                        "sidecar": e.sidecar, "id": e.rec.id, "started_utc": e.rec.started_utc,
+                        "duration_s": e.rec.duration_s(), "kind": e.rec.kind, "ended": e.rec.ended,
+                        "freq_hz": rig.and_then(|r| r.freq_hz), "mode": rig.and_then(|r| r.mode.clone()),
+                        "title": e.rec.labels.title, "classes": e.rec.labels.classes,
+                        "segments": e.rec.labels.segments.len(), "include": e.rec.labels.include,
+                        "problems": e.problems,
+                    })
+                })
+                .collect();
+            let errors: Vec<Value> = s.errors.iter().map(|(p, e)| json!({"file": p, "error": e})).collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &json!({"recordings": list, "errors": errors, "unfinished": s.unfinished})
+                )
+                .unwrap()
+            );
+            Ok(())
+        }
+        Some("import") => {
+            let root = library(args)?;
+            let files = positional(&args[1..], &["--dir"]);
+            if files.is_empty() {
+                return Err("no files to import".into());
+            }
+            let mut out = Vec::new();
+            for f in files {
+                out.push(recording::import_wav(Path::new(f), &root, app.clone())?);
+            }
+            println!("{}", serde_json::to_string_pretty(&json!({"imported": out})).unwrap());
+            Ok(())
+        }
+        Some("repair") => {
+            let r = recording::recover(&library(args)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &json!({"repaired_files": r.files, "sidecars": r.sidecars, "errors": r.errors})
+                )
+                .unwrap()
+            );
+            if r.errors.is_empty() { Ok(()) } else { Err(format!("{} could not be repaired", r.errors.len())) }
+        }
+        Some("suggest") => {
+            let o = options(args)?;
+            let files = positional(&args[1..], &["--channel"]);
+            let [file] = files.as_slice() else { return Err("suggest takes one file".into()) };
+            let path = Path::new(file);
+            let wav_path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                let rec = recording::load(path)?;
+                let s = recording::preferred_source(&rec).ok_or("the recording has no audio stream")?;
+                path.with_file_name(s.files.first().ok_or("the stream has no files")?)
+            } else {
+                path.to_path_buf()
+            };
+            let x = wav::read(&wav_path)?.mono_48k(o.channel);
+            let segs = s73_eval::segments::suggest(&x);
+            println!("{}", serde_json::to_string_pretty(&json!({"file": wav_path, "segments": segs})).unwrap());
+            Ok(())
+        }
+        _ => Err("usage: s73 recording list|import|repair|suggest (see s73 help)".into()),
+    }
+}
+
 fn opt(args: &[&str], name: &str) -> Result<Option<String>, String> {
     match args.iter().position(|a| *a == name) {
         Some(i) => args.get(i + 1).map(|v| Some(v.to_string())).ok_or_else(|| format!("{name} needs a value")),

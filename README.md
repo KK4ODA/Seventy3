@@ -42,6 +42,11 @@ attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
   **NR4** (libspecbleach). NR2 and NR4 are tuned on real 80 m audio for a
   smooth background without "musical" chirping (`tools/nr-bench`). Muted
   while you transmit.
+- **Recording library.** Record the receive audio before and after noise
+  reduction (or the sound card's raw samples, or the IF tap as IQ), with the
+  frequency, mode and radio settings stored alongside; save the last minute
+  after the fact; label recordings and mark noise, speech and clicks for
+  tuning noise reduction later. See [`docs/recordings.md`](docs/recordings.md).
 - **Tune button** for an external antenna tuner: drops to 20 W (adjustable)
   in AM, sends a carrier for up to 10 s, then restores your power and mode.
 - **Calibration** for the RTL-SDR's crystal error and the rig's offsets.
@@ -202,6 +207,9 @@ profiles (parameters: [`docs/nr-parameters.md`](docs/nr-parameters.md)):
 ```bash
 cargo run --release -p s73-cli -- process --profile factory:ssb-nr2 --in in.wav --out out.wav
 ```
+
+and manages the recording library (`s73 recording list|import|repair|suggest`,
+see [`docs/recordings.md`](docs/recordings.md)).
 
 Settings are saved to `%APPDATA%\Seventy3\config\settings.json`; the log is
 `%LOCALAPPDATA%\Seventy3\data\seventy3.log` (`SEVENTY3_LOG=trace` logs every

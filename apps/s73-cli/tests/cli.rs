@@ -136,3 +136,26 @@ fn batch_processes_every_file_and_resamples() {
     assert_eq!(r["files"][1]["resampled"], true);
     assert_eq!(wav::read(&out.join("in44.wav")).unwrap().rate, 48_000);
 }
+
+#[test]
+fn recording_import_list_and_suggest() {
+    let d = dir("recording");
+    let src = d.join("band.wav");
+    wav::write(&src, 48_000, 1, Encoding::Float32, &s73_dsp::test_signals::hf80m_noise()).unwrap();
+    let lib = d.join("lib");
+    let out = s73().args(["recording", "import", "--dir"]).arg(&lib).arg(&src).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = s73().args(["recording", "list", "--dir"]).arg(&lib).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let recs = v["recordings"].as_array().unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0]["title"], "band");
+    let sidecar = recs[0]["sidecar"].as_str().unwrap().to_string();
+    let out = s73().args(["recording", "suggest", &sidecar]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let segs = v["segments"].as_array().unwrap();
+    assert!(segs.iter().any(|s| s["kind"] == "noise_only" && s["suggested"] == true), "{segs:?}");
+    let out = s73().args(["recording", "repair", "--dir"]).arg(&lib).output().unwrap();
+    assert!(out.status.success());
+}
