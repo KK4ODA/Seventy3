@@ -1,3 +1,5 @@
+<img src="assets/icon/seventy3-128.png" width="72" alt="Seventy3 icon" align="right">
+
 # Seventy3
 
 A panadapter, waterfall and CAT controller for the **Kenwood TS-480**, built

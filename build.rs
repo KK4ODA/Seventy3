@@ -69,6 +69,14 @@ fn main() {
 
     build_rnnoise(msvc);
 
+    // The icon Explorer and the taskbar show for seventy3.exe.
+    if target.contains("windows") {
+        println!("cargo:rerun-if-changed=assets/icon");
+        embed_resource::compile_for("assets/icon/seventy3.rc", ["seventy3"], embed_resource::NONE)
+            .manifest_optional()
+            .expect("Windows resources");
+    }
+
     if !target.contains("windows") {
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=m");

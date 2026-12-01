@@ -66,9 +66,28 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Seventy3")
             .with_inner_size([1440.0, 880.0])
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/seventy3-256.png"))
+                    .unwrap_or_default(),
+            )
             .with_min_inner_size([980.0, 600.0]),
         renderer: if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };
     eframe::run_native("Seventy3", options, Box::new(move |cc| Ok(Box::new(App::new(cc, settings, launch)))))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icons_decode() {
+        for png in [
+            &include_bytes!("../assets/icon/seventy3-256.png")[..],
+            &include_bytes!("../assets/icon/seventy3-64.png")[..],
+        ] {
+            let icon = eframe::icon_data::from_png_bytes(png).expect("icon PNG");
+            assert_eq!(icon.width, icon.height);
+            assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+        }
+    }
 }

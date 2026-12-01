@@ -4,6 +4,15 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [Unreleased]
+
+### Added
+
+- An app icon ("73" over a spectrum trace) for the window, the taskbar and
+  seventy3.exe, also shown in the top bar.
+- The "ADC overload" warning is clickable: each click lowers the RF gain one
+  step (from Auto, to manual just below the default) and says what it is.
+
 ## [0.2.3] - 2026-12-01
 
 ### Fixed
