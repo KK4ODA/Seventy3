@@ -1,6 +1,6 @@
 # 0004. NR profiles are versioned, declarative data, strictly validated
 
-**Status:** Proposed (2026-12-01)
+**Status:** Accepted (2026-12-01)
 
 ## Context
 

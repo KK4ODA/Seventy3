@@ -1,6 +1,6 @@
 # 0002. Cargo workspace with shared crates for Seventy3, Seventy3 Lite and the CLI
 
-**Status:** Proposed (2026-12-01)
+**Status:** Accepted (2026-12-01)
 
 ## Context
 

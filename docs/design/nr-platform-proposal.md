@@ -1,12 +1,20 @@
 # Seventy3 NR platform: technical design proposal
 
-**Status:** proposal for review. Nothing in this document is implemented
-yet.
+**Status:** reviewed; the design decisions are recorded in section 13.2
+(2026-12-01). Nothing in this document is implemented yet.
 **Covers:** native recording, NR profiles, offline evaluation and
 optimisation, AI-assisted tuning, Audio Lab, and Seventy3 Lite.
 **Baseline:** Seventy3 0.2.5 (commit `bb213ca`).
-**Decision records:** draft ADRs in [`docs/adr/`](../adr/), all *Proposed*
-until this review is done.
+**Decision records:** [`docs/adr/`](../adr/), accepted 2026-12-01.
+
+**Products.**
+- **Seventy3** is the modified-TS-480 application: RTL-SDR on the
+  73.095 MHz IF tap, panadapter, CAT control, and receive audio.
+- **Seventy3 Lite** is for every *other* radio. It works only with the
+  receive audio the radio provides. It has no IF tap, no RTL-SDR, no RF
+  display and no transmit control.
+- Everything that depends on the IF tap is **Seventy3 only**: IQ
+  recording, the pre-AGC receive path, the panadapter and calibration.
 
 ---
 
@@ -989,6 +997,12 @@ The last screen has:
 
 ### 10.5 Seventy3 Lite
 
+Lite is for radios *other* than the modified TS-480. It processes the
+receive audio the radio provides, from a USB codec, a SignaLink-type
+interface, an analogue input, a virtual cable or a WAV file. It has no IF
+tap, IQ recording, RTL-SDR or RF display. Recording in Lite is audio only
+(raw, processed or paired).
+
 A compact, fixed-layout instrument, about 960×420:
 
 ```text
@@ -1048,14 +1062,39 @@ A compact, fixed-layout instrument, about 960×420:
   shows the parts relevant to the running product.
 - **Installers.** Both apps stay portable executables (as now). Add an
   optional per-user installer only if users ask.
-- **Code signing.** Recommend obtaining it before Lite launches. SmartScreen
-  warnings on unsigned executables are a real barrier for a broader
-  audience. Azure Trusted Signing costs about USD 10 a month.
-- **Platforms.** Lite and the CLI are naturally cross-platform (cpal,
-  egui). CI can build Linux and macOS artefacts at little cost:
-  - start with the CLI (useful for agents);
-  - Lite on macOS needs notarisation;
-  - the full app stays Windows-first (RTL-SDR WinUSB, testing).
+- **Code signing: none paid (decision 7).** Releases stay protected by
+  Seventy3's own Ed25519-signed update manifest. First-run friction is
+  handled in the guides instead:
+  - **Windows:** SmartScreen's *More info → Run anyway*, as today.
+  - **macOS:** builds are **ad-hoc signed** (free, and required for Apple
+    Silicon binaries to run at all), but not notarised. Since macOS 15 the
+    first open is refused, and the user allows it once in *System Settings
+    → Privacy & Security → Open Anyway* (or runs `xattr -dr
+    com.apple.quarantine` on the app). The Lite guide shows this with
+    screenshots.
+  - **Linux:** no signing needed.
+  - Updates downloaded by the app itself carry no quarantine flag, so only
+    the first install meets Gatekeeper.
+- **Platforms (decision 6): Lite and the CLI on Windows, Linux and macOS at
+  launch.**
+  - Lite artefacts:
+    - Windows: a portable `.exe`.
+    - Linux: an AppImage for x86_64 (tarball as fallback).
+    - macOS: a `.app` in a `.zip` (universal arm64 + x86_64).
+  - The `s73` CLI ships for all three.
+  - The full Seventy3 stays Windows-only. It needs the RTL-SDR (WinUSB) and
+    is tested there.
+  - CI adds Linux and macOS jobs: build, test, and package Lite and the
+    CLI.
+  - Audio-device handling (USB detection, default-device rules,
+    hot-plugging) is tested per platform. CoreAudio and ALSA/PipeWire name
+    and present devices differently from WASAPI.
+  - The updater learns each platform's swap:
+    - Windows: the `.exe` rename it does today.
+    - Linux: the AppImage file.
+    - macOS: the `.app` bundle, replaced beside itself and relaunched.
+    - If a platform's swap fails, it falls back to opening the release
+      page.
 - **Licences.** Unchanged:
   - GPL-3.0-or-later overall.
   - libspecbleach is LGPL; static linking inside a GPL program is fine and
@@ -1083,22 +1122,18 @@ A compact, fixed-layout instrument, about 960×420:
 | Lite feedback loops or TX audio routing | Interference, accidental transmission of received audio | Speaker-only default, loopback test, no TX controls, warnings when the output is a USB codec |
 | Maintenance of two UIs | Duplication | Shared `s73-ui` widgets; Lite's main window is small by design |
 
-### 13.2 Open decisions for you
+### 13.2 Decisions (2026-12-01)
 
-1. **Workspace restructure (ADR-0002).** Acceptable to move files into
-   `crates/` and `apps/` in Phase 1? History is preserved with `git mv`.
-2. **Location of the shared data folder:** `Documents\Seventy3` (visible,
-   my suggestion) or `%APPDATA%`?
-3. **One version number for both products** (my suggestion), or
-   independent versions?
-4. **PESQ:** fine to keep it out of the apps and optional in the Python
-   tooling (ADR-0006)?
-5. **IF-tap IQ recording** in Phase 2 (cheap, valuable), with the software
-   receive path as a separate research track?
-6. **Lite platforms:** Windows only at first, or Windows + Linux + macOS?
-7. **Code signing budget** for the Lite launch?
-8. **Test data:** may small noise-only excerpts of your 80 m recordings go
-   into the repository as regression fixtures (no voices)?
+| # | Question | Decision | Consequence |
+|---|---|---|---|
+| 1 | Code structure | **Cargo workspace with shared crates** ([ADR-0002](../adr/0002-workspace-and-shared-crates.md)) | Phase 1 moves code into `crates/` and `apps/` with `git mv` |
+| 2 | Shared data folder | **`Documents\Seventy3`** (`~/Documents/Seventy3` on Linux and macOS), changeable in Settings, with *Open folder* ([ADR-0007](../adr/0007-lite-separate-binary-same-release.md)) | Recordings, profiles, stations, datasets and runs are visible and easy to back up |
+| 3 | Versioning | **One version, one release** for Seventy3, Lite and the CLI ([ADR-0007](../adr/0007-lite-separate-binary-same-release.md)) | One signed manifest listing every platform's files; each app updates only itself |
+| 4 | PESQ | **Research tools only** ([ADR-0006](../adr/0006-metrics-and-pesq.md)) | Apps and CLI use openly usable metrics; PESQ stays optional in `tools/nr-bench` |
+| 5 | IF-tap IQ recording (Seventy3 only) | **Phase 2, alongside audio recording** | 48 kHz IQ around the dial as a recorder option in the full app; the software receive path stays in Phase 7 |
+| 6 | Lite platforms | **Windows, Linux and macOS at launch** ([ADR-0008](../adr/0008-platforms-and-signing.md)) | Phase 5 grows; CI gains Linux and macOS jobs; the full app stays Windows-only |
+| 7 | Code signing | **No paid signing** ([ADR-0008](../adr/0008-platforms-and-signing.md)) | Windows SmartScreen step and macOS *Open Anyway* step documented; macOS builds ad-hoc signed |
+| 8 | Test data | **Noise-only excerpts of the 80 m recordings may be committed** | Phase 1 adds checked noise-only clips (no voices, no callsigns) as real-noise regression fixtures |
 
 ---
 
@@ -1119,6 +1154,11 @@ because everything later depends on them.*
 - Migration of `settings.audio.dsp` to an active user profile (lossless).
 - `s73 schema | profile validate | process | batch`.
 - Mode-aware bypass for DATA (behind a setting).
+- Real-noise regression fixtures (decision 8). Short excerpts from
+  `noise.wav`, and the gap after the strong station's over in
+  `Strong.wav`. Each is checked by spectrogram and voice-activity detector
+  to contain no voices or callsigns before it is committed. Tests on them
+  guard NR2 and NR4 musical noise and noise removal.
 
 **Acceptance:**
 - All existing tests pass.
@@ -1138,7 +1178,10 @@ because everything later depends on them.*
 - Station records.
 - Library window: list, play, loop, classify, segment, suggested segments,
   datasets.
-- Optional: IQ+audio capture (if decision 5 is yes).
+- **Seventy3 only:** *IQ + audio* recording (decision 5). The RTL-SDR
+  stream is decimated to 48 kHz complex IQ centred on the dial and written
+  as a 2-channel float32 WAV beside the audio. It is time-aligned to the
+  audio, and the IF-map calibration goes in the metadata.
 
 **Acceptance:**
 - 8 h recording with no dropouts and flat memory.
@@ -1147,6 +1190,8 @@ because everything later depends on them.*
 - Disk-full and device-unplug scenarios end cleanly with a reason in the
   metadata.
 - Metadata fields match the CAT simulator.
+- *IQ + audio* (Seventy3): IQ and audio stay aligned to within 10 ms over
+  an hour (checked with the demo's synthetic IF and a known tone).
 
 ### Phase 3: evaluation engine, built-in optimiser, profile management (XL)
 
@@ -1178,7 +1223,7 @@ profiles.
 - A parameter change audible within 200 ms on a 10 s loop.
 - Exported audio equals `s73 process`.
 
-### Phase 5: Seventy3 Lite (L)
+### Phase 5: Seventy3 Lite on Windows, Linux and macOS (XL)
 
 *Moved before the AI package.* Lite is mostly a re-composition of Phase 1–4
 components, broadens the audience, and proves the shared architecture
@@ -1192,14 +1237,24 @@ early.
 - Bypass and loopback test.
 - Optional read-only CAT (TS-480, Hamlib `rigctld`, flrig).
 - Compact UI.
-- Multi-product updater and release.
+- Multi-product, multi-platform updater and release:
+  - Windows `.exe`, Linux AppImage, macOS `.app` (ad-hoc signed).
+  - The `s73` CLI for all three.
+  - CI jobs per platform.
+- Per-platform first-run guide (SmartScreen; macOS *Open Anyway*).
 
 **Acceptance:**
 - Works with no CAT, SDR or network.
 - 24 h soak: zero underruns, flat memory.
 - Survives unplugging and replugging the device.
-- Profiles and recordings interchangeable with the full app.
-- Update path tested from 0.3.x to 0.3.y for both products.
+- Profiles and recordings interchangeable with the full app and across
+  operating systems.
+- Update path tested from 0.3.x to 0.3.y for both products, on each
+  platform.
+- On each platform:
+  - a USB codec is found and preferred for input;
+  - output never defaults to a USB codec;
+  - unplugging and replugging recovers.
 
 ### Phase 6: AI optimisation package, prompt and import (M)
 

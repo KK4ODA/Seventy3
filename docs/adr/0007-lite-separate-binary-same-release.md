@@ -1,6 +1,6 @@
 # 0007. Seventy3 Lite is a separate binary in the same repository and release
 
-**Status:** Proposed (2026-12-01)
+**Status:** Accepted (2026-12-01)
 
 ## Context
 
@@ -16,7 +16,10 @@ and update safely without doubling release work.
   several files). Each app updates only its own executable.
 - Each app keeps its own settings file; the station library (stations,
   profiles and history, recordings, datasets, optimisation runs) is a shared,
-  user-visible folder both apps use.
+  user-visible folder both apps use: `Documents\Seventy3` by default
+  (`~/Documents/Seventy3` on Linux and macOS), changeable in Settings.
+- Seventy3 (modified TS-480 with the IF tap) stays Windows-only; Lite and the
+  CLI are built for Windows, Linux and macOS ([ADR-0008](0008-platforms-and-signing.md)).
 - Lite needs no CAT, SDR or network; optional CAT is read-only.
 
 ## Consequences

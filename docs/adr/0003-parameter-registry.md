@@ -1,6 +1,6 @@
 # 0003. A typed parameter registry is the single source of truth for DSP parameters
 
-**Status:** Proposed (2026-12-01)
+**Status:** Accepted (2026-12-01)
 
 ## Context
 

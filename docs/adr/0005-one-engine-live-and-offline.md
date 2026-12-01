@@ -1,6 +1,6 @@
 # 0005. Live and offline processing use one engine
 
-**Status:** Proposed (2026-12-01)
+**Status:** Accepted (2026-12-01)
 
 ## Context
 

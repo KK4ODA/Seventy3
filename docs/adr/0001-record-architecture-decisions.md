@@ -1,6 +1,6 @@
 # 0001. Record architecture decisions
 
-**Status:** Proposed (2026-12-01)
+**Status:** Accepted (2026-12-01)
 
 ## Context
 
