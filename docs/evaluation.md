@@ -109,3 +109,21 @@ dataset, start, budget and seed give the same result on any machine.
 
 Load the profile in Seventy3 by dropping it on the window (Settings →
 profiles), or with `s73 eval` first to see how it compares.
+
+## On the 0.2.5 bench
+
+The bench's mixtures (8 tuning items from two speakers, 16 checking items
+from four others; `tools/nr-bench/export_mix.py`), objective `balanced`,
+seed 7:
+
+- **From the hand-tuned 0.2.5 NR2** (`factory:ssb-nr2`, 120 evaluations):
+  one change, `nr2.ae.zeta` 0.5 → 0.35, is better on the checking set
+  (score +2.1, 95 % interval +0.7 to +3.8): speech kept −1.4 → −0.7 dB with
+  the same noise removed (18.2 dB) and musical noise (0.32 → 0.31). Not
+  adopted as the default yet: that's for listening to decide.
+- **From WDSP's constants** (150 evaluations): better than that start on
+  the checking set (+7.4), but its musical noise there is 0.82, over the
+  limit, though it was 0.23 on the tuning set: a few checking recordings
+  chirp (4.2, 1.5, 1.1) where none of the eight tuning recordings did. The
+  report says to keep the start. Eight recordings with 40 s of noise
+  between them are too few to tune on; the readiness check warns about it.
