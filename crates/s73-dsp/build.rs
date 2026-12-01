@@ -53,6 +53,13 @@ fn main() {
         } else {
             b.flag("-std=gnu17");
         }
+        if target.contains("apple") {
+            // `__builtin_cpu_supports` needs clang's runtime (`___cpu_model`),
+            // which Rust's macOS link line doesn't include. It only picks the
+            // NLM smoother's AVX kernel, and Seventy3 doesn't use that
+            // smoother: take the generic path.
+            b.define("__builtin_cpu_supports(x)", Some("0"));
+        }
     };
 
     let mut lib = cc::Build::new();

@@ -11,6 +11,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT="${1:-dist}"
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+# The oldest macOS supported (Info.plist says the same), for the C and Rust
+# code alike.
+export MACOSX_DEPLOYMENT_TARGET=11.0
 rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
 for T in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build --release --locked -p seventy3-lite -p s73-cli --target "$T"
