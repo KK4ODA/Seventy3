@@ -360,7 +360,27 @@ fn display_tab(ui: &mut Ui, s: &mut Settings) {
         ui.label("");
         ui.checkbox(&mut d.pause_on_tx, "Pause the waterfall while transmitting");
         ui.end_row();
+
+        ui.label("Band plan");
+        ui.checkbox(&mut d.band_plan, "US privileges by licence class, above the spectrum");
+        ui.end_row();
+
+        ui.label("Your licence");
+        let shown = d.licence_class.map_or("Not set", |c| c.label());
+        egui::ComboBox::from_id_salt("licence").selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut d.licence_class, None, "Not set");
+            for c in crate::bandplan::LicenceClass::ALL {
+                ui.selectable_value(&mut d.licence_class, Some(c), c.label());
+            }
+        });
+        ui.end_row();
     });
+    hint(
+        ui,
+        "The band plan shows Extra, Advanced, General and Technician privileges (FCC Part 97, as of \
+         February 2026): red CW and data, green phone, grey CW only, blue 60 m, yellow SSB. Your class is \
+         highlighted; point at a segment for details.",
+    );
 }
 
 fn tuning_tab(ui: &mut Ui, s: &mut Settings) {
@@ -516,6 +536,15 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         ui.end_row();
 
         match d.nr {
+            NrMode::Nr3 => {
+                ui.label("");
+                hint(
+                    ui,
+                    "Works best with the rig's SSB low cut at 100 Hz. With less low end, Seventy3 \
+                     rebuilds the voice's pitch range so RNNoise still recognises the speech.",
+                );
+                ui.end_row();
+            }
             NrMode::Nr2 => {
                 let names = |m: u8| match m {
                     0 => "Gaussian speech, linear",
@@ -543,6 +572,18 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut d.nr2.ae_filter, "Artifact filter (less \"musical\" noise)");
+                ui.end_row();
+                ui.label("");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut d.nr2.post2, "Noise post-processing").on_hover_text(
+                        "Thetis's \"Noise post proc\": puts back a little of the removed noise so the \
+                             background never goes quiet enough for chirps to stand out. Rolls off above 2.9 kHz.",
+                    );
+                    ui.add_enabled(
+                        d.nr2.post2,
+                        egui::Slider::new(&mut d.nr2.post2_level, 0.0..=50.0).suffix(" %").text("level"),
+                    );
+                });
                 ui.end_row();
             }
             NrMode::Nr4 => {

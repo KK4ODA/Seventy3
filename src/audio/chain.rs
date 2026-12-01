@@ -62,6 +62,22 @@ pub struct Nr2Settings {
     pub npe_method: u8,
     /// Artifact-eliminating post filter.
     pub ae_filter: bool,
+    /// Thetis's "Noise post proc" (puts back some noise to mask musical
+    /// noise), and how much, percent.
+    pub post2: bool,
+    pub post2_level: f64,
+}
+
+impl Nr2Settings {
+    fn emnr(&self) -> EmnrConfig {
+        EmnrConfig {
+            gain_method: self.gain_method,
+            npe_method: self.npe_method,
+            ae_run: self.ae_filter,
+            post2: self.post2,
+            post2_level: self.post2_level,
+        }
+    }
 }
 
 impl Default for Nr2Settings {
@@ -72,7 +88,13 @@ impl Default for Nr2Settings {
     /// the noise in pauses and a warble after each sentence.
     fn default() -> Self {
         let d = EmnrConfig::default();
-        Nr2Settings { gain_method: d.gain_method, npe_method: 1, ae_filter: d.ae_run }
+        Nr2Settings {
+            gain_method: d.gain_method,
+            npe_method: 1,
+            ae_filter: d.ae_run,
+            post2: d.post2,
+            post2_level: d.post2_level,
+        }
     }
 }
 
@@ -132,11 +154,14 @@ fn make_nr(cfg: &DspSettings) -> Nr {
     match cfg.nr {
         NrMode::Off => Nr::Off,
         NrMode::Nr1 => Nr::Nr1(Box::new(Lms::nr1())),
-        NrMode::Nr2 => Nr::Nr2(Box::new(Emnr::new(
-            f64::from(RATE),
-            EmnrConfig { gain_method: cfg.nr2.gain_method, npe_method: cfg.nr2.npe_method, ae_run: cfg.nr2.ae_filter },
-        ))),
-        NrMode::Nr3 => Nr::Nr3(Box::default()),
+        NrMode::Nr2 => Nr::Nr2(Box::new(Emnr::new(f64::from(RATE), cfg.nr2.emnr()))),
+        NrMode::Nr3 => match Nr3::new() {
+            Some(nr) => Nr::Nr3(Box::new(nr)),
+            None => {
+                log::warn!("NR3 couldn't start");
+                Nr::Off
+            }
+        },
         NrMode::Nr4 => match Nr4::new(RATE, cfg.nr4) {
             Some(nr) => Nr::Nr4(Box::new(nr)),
             None => {
@@ -177,11 +202,7 @@ impl Chain {
             self.nr = make_nr(&cfg);
         } else {
             match &mut self.nr {
-                Nr::Nr2(e) => e.set_config(EmnrConfig {
-                    gain_method: cfg.nr2.gain_method,
-                    npe_method: cfg.nr2.npe_method,
-                    ae_run: cfg.nr2.ae_filter,
-                }),
+                Nr::Nr2(e) => e.set_config(cfg.nr2.emnr()),
                 Nr::Nr4(n) if n.config() != cfg.nr4 => n.set_config(cfg.nr4),
                 _ => {}
             }

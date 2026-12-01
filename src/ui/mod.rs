@@ -1476,6 +1476,8 @@ impl eframe::App for App {
             placeholder,
             waterfall_lines: self.waterfall_lines(),
             correction_hz: self.settings.sdr.if_map.correction(rig.mode),
+            band_plan: self.settings.display.band_plan,
+            licence_class: self.settings.display.licence_class,
         };
         let mut actions = Vec::new();
         let pan = &mut self.pan;

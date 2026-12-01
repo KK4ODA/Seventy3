@@ -52,6 +52,10 @@ pub struct DisplaySettings {
     pub peak_hold: bool,
     /// Fraction of the panadapter height given to the spectrum trace.
     pub spectrum_fraction: f32,
+    /// The US band plan strip above the spectrum.
+    pub band_plan: bool,
+    /// The operator's licence class, highlighted in the band plan.
+    pub licence_class: Option<crate::bandplan::LicenceClass>,
 }
 
 impl Default for DisplaySettings {
@@ -66,6 +70,8 @@ impl Default for DisplaySettings {
             pause_on_tx: true,
             peak_hold: false,
             spectrum_fraction: 0.32,
+            band_plan: true,
+            licence_class: None,
         }
     }
 }

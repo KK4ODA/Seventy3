@@ -7,6 +7,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Sense, Shape
 
 use super::theme;
 use super::waterfall::Waterfall;
+use crate::bandplan::{self, LicenceClass, Segment, Use};
 use crate::config::TuningSettings;
 use crate::pota::{ModeGroup, Spot};
 use crate::rig::protocol::{Mode, Passband};
@@ -41,6 +42,9 @@ pub struct PanInput<'a> {
     pub waterfall_lines: usize,
     /// RF correction for the rig's current mode, added to the trace's axis.
     pub correction_hz: f64,
+    /// Show the US band plan strip, highlighting this class.
+    pub band_plan: bool,
+    pub licence_class: Option<LicenceClass>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,8 +132,10 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
     let off_of = |x: f32| f64::from((x - rect.left()) / width) * 2.0 * half - half;
     let hz_per_point = 2.0 * half / f64::from(width);
 
-    let spec_h = ((rect.height() - AXIS_H) * input.spectrum_fraction).max(60.0);
-    let spec = Rect::from_min_size(rect.min, vec2(rect.width(), spec_h));
+    let strip_h = if input.band_plan { BAND_PLAN_H } else { 0.0 };
+    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), strip_h));
+    let spec_h = ((rect.height() - AXIS_H - strip_h) * input.spectrum_fraction).max(60.0);
+    let spec = Rect::from_min_size(pos2(rect.left(), strip.bottom()), vec2(rect.width(), spec_h));
     let axis = Rect::from_min_size(pos2(rect.left(), spec.bottom()), vec2(rect.width(), AXIS_H));
     let wf = Rect::from_min_max(pos2(rect.left(), axis.bottom()), rect.max);
 
@@ -353,9 +359,20 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
         }
     }
 
+    // ---- band plan --------------------------------------------------------------
+    let mut plan_hover = None;
+    if input.band_plan {
+        plan_hover = band_plan_strip(&painter, strip, input, dial, half, &x_of, ui.ctx().pointer_hover_pos());
+    }
+
     // ---- interaction --------------------------------------------------------
-    let resp =
-        if let Some(s) = hovered_spot { resp.on_hover_ui_at_pointer(|ui| spot_tooltip(ui, s, now)) } else { resp };
+    let resp = if let Some((class, seg, hz)) = plan_hover.filter(|_| hovered_spot.is_none()) {
+        resp.on_hover_ui_at_pointer(|ui| band_plan_tooltip(ui, class, seg, hz, input.licence_class))
+    } else if let Some(s) = hovered_spot {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui_at_pointer(|ui| spot_tooltip(ui, s, now))
+    } else {
+        resp
+    };
 
     if resp.clicked() {
         if let Some(s) = hovered_spot {
@@ -486,6 +503,99 @@ impl TuneTracker {
     pub fn record(&mut self, target: u64) {
         self.last = Some((target, Instant::now()));
     }
+}
+
+/// Height of the band plan strip: four class rows.
+const BAND_PLAN_H: f32 = 4.0 * 9.0 + 5.0;
+
+fn use_color(u: Use) -> Color32 {
+    match u {
+        Use::Cw => Color32::from_rgb(150, 150, 160),
+        Use::Data => Color32::from_rgb(196, 72, 60),
+        Use::Phone => Color32::from_rgb(62, 160, 84),
+        Use::All => Color32::from_rgb(62, 160, 84),
+        Use::SsbPhone => Color32::from_rgb(222, 190, 52),
+        Use::Channel60 => Color32::from_rgb(72, 150, 214),
+    }
+}
+
+/// Draws one row per licence class (E, A, G, T), each segment coloured by
+/// what it may be used for, the operator's own class brighter. Returns the
+/// class, segment (if any) and frequency under the pointer.
+fn band_plan_strip(
+    painter: &egui::Painter,
+    strip: Rect,
+    input: &PanInput,
+    dial: f64,
+    half: f64,
+    x_of: &dyn Fn(f64) -> f32,
+    pointer: Option<Pos2>,
+) -> Option<(LicenceClass, Option<&'static Segment>, f64)> {
+    painter.rect_filled(strip, CornerRadius::ZERO, theme::BG);
+    let (lo, hi) = (dial - half, dial + half);
+    let row_h = (strip.height() - 5.0) / 4.0;
+    let mut hover = None;
+    for (i, class) in LicenceClass::ALL.iter().enumerate() {
+        let y0 = strip.top() + 1.0 + i as f32 * (row_h + 1.0);
+        let row = Rect::from_min_max(pos2(strip.left(), y0), pos2(strip.right(), y0 + row_h));
+        let mine = input.licence_class == Some(*class);
+        let dim = if input.licence_class.is_none() || mine { 1.0 } else { 0.45 };
+        if mine {
+            painter.rect_filled(row, CornerRadius::ZERO, Color32::from_white_alpha(14));
+        }
+        for seg in bandplan::segments(*class, lo, hi) {
+            let x0 = x_of(seg.lo_hz as f64 - dial).max(row.left());
+            let x1 = x_of(seg.hi_hz as f64 - dial).min(row.right()).max(x0 + 1.0);
+            let r = Rect::from_x_y_ranges(x0..=x1, row.y_range());
+            if seg.use_ == Use::All {
+                // Data and phone: red over green, as on the ARRL chart.
+                let (top, bottom) = r.split_top_bottom_at_fraction(0.5);
+                painter.rect_filled(top, CornerRadius::ZERO, use_color(Use::Data).gamma_multiply(dim));
+                painter.rect_filled(bottom, CornerRadius::ZERO, use_color(Use::Phone).gamma_multiply(dim));
+            } else {
+                painter.rect_filled(r, CornerRadius::ZERO, use_color(seg.use_).gamma_multiply(dim));
+            }
+        }
+        // Class letter at the left, on a backing so it reads over colour.
+        let label = Rect::from_min_size(row.min, vec2(14.0, row.height()));
+        painter.rect_filled(label, CornerRadius::ZERO, theme::BG.gamma_multiply(0.85));
+        painter.text(
+            label.center(),
+            Align2::CENTER_CENTER,
+            class.letter(),
+            FontId::proportional(row_h + 1.5),
+            if mine { theme::ACCENT } else { theme::TEXT_DIM },
+        );
+        if let Some(p) = pointer
+            && row.contains(p)
+        {
+            let hz = dial + f64::from((p.x - strip.left()) / strip.width()) * 2.0 * half - half;
+            hover = Some((*class, bandplan::privilege_at(*class, hz.max(0.0) as u64), hz));
+        }
+    }
+    hover
+}
+
+fn band_plan_tooltip(ui: &mut Ui, class: LicenceClass, seg: Option<&Segment>, hz: f64, mine: Option<LicenceClass>) {
+    ui.set_max_width(320.0);
+    let you = if mine == Some(class) { " (you)" } else { "" };
+    ui.label(egui::RichText::new(format!("{}{you}", class.label())).strong());
+    match seg {
+        Some(s) => {
+            ui.label(format!("{:.3}-{:.3} MHz: {}", s.lo_hz as f64 / 1e6, s.hi_hz as f64 / 1e6, s.use_.describe()));
+            if let Some(n) = s.note {
+                ui.label(egui::RichText::new(n).color(theme::TEXT_DIM));
+            }
+        }
+        None => {
+            ui.label(format!("No privileges at {:.3} MHz", hz / 1e6));
+        }
+    }
+    ui.label(
+        egui::RichText::new("Red: CW, RTTY, data · Green: phone · Grey: CW only · Blue: 60 m · Yellow: SSB")
+            .small()
+            .color(theme::TEXT_FAINT),
+    );
 }
 
 #[cfg(test)]

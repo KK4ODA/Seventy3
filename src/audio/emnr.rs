@@ -183,11 +183,78 @@ pub struct EmnrConfig {
     pub npe_method: u8,
     /// Artifact-eliminating post filter (default on).
     pub ae_run: bool,
+    /// Thetis's "Noise post proc": puts back some of the removed noise (and a
+    /// trace of comfort noise) so the background never falls silent enough
+    /// for musical noise to stand out, and rolls off above ~2.9 kHz.
+    pub post2: bool,
+    /// How much is put back, percent (Thetis's "level", default 15).
+    pub post2_level: f64,
 }
 
 impl Default for EmnrConfig {
     fn default() -> Self {
-        EmnrConfig { gain_method: 2, npe_method: 0, ae_run: true }
+        EmnrConfig { gain_method: 2, npe_method: 0, ae_run: true, post2: false, post2_level: 15.0 }
+    }
+}
+
+/// WDSP's post-processing ("post2"), with Thetis's default factor, taper
+/// and rate. WDSP takes its comfort noise from a table of recorded noise
+/// spectra; this generates Gaussian noise of a similar level instead.
+struct Post2 {
+    factor: f64,
+    ilim: usize,
+    w: Vec<f64>,
+    rate_decay: f64,
+    olddmag: f64,
+    rng: u64,
+}
+
+impl Post2 {
+    fn new(fsize: usize, ovrlp: usize, rate: f64, msize: usize) -> Post2 {
+        let (factor, taper, tc_decay) = (0.15, 0.12, 5.0);
+        let ilim = (taper * msize as f64) as usize;
+        let w = (0..ilim).map(|i| 0.75 - 0.25 * (PI * (ilim - 1 - i) as f64 / (ilim - 1) as f64).cos()).collect();
+        let rate_decay = (-(fsize as f64) / (tc_decay * rate * ovrlp as f64)).exp();
+        Post2 { factor, ilim, w, rate_decay, olddmag: 0.0, rng: 0x9E37_79B9_7F4A_7C15 }
+    }
+
+    /// Standard normal, scaled to the per-bin level of WDSP's noise table
+    /// (about 100) at the frequencies used.
+    fn gauss(&mut self) -> f64 {
+        let mut u = || {
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 7;
+            self.rng ^= self.rng << 17;
+            (self.rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (a, b) = (u().max(1e-300), u());
+        100.0 * (-2.0 * a.ln()).sqrt() * (2.0 * PI * b).cos()
+    }
+
+    /// `spec`: the input spectrum; `out`: the masked spectrum (both the
+    /// first `msize` bins), `gain` the FFT scale. As WDSP's `post2()`.
+    fn apply(&mut self, spec: &[Complex64], out: &mut [Complex64], gain: f64, nlevel: f64) {
+        let ilim = self.ilim;
+        let mut dmag = 0.0f64;
+        for x in &spec[1..ilim] {
+            dmag = dmag.max(gain * x.norm());
+        }
+        if dmag > self.olddmag {
+            self.olddmag = dmag;
+        } else {
+            self.olddmag *= self.rate_decay;
+        }
+        let dmult = dmag.max(self.olddmag) * 4.0 * gain;
+        for i in 1..ilim {
+            let rem = spec[i] * gain - out[i];
+            let white = Complex64::new(self.gauss(), self.gauss()) * dmult;
+            let noise = rem * (1.0 - self.factor) + white * self.factor;
+            out[i] = (out[i] + noise * nlevel) * self.w[i];
+        }
+        out[0] = Complex64::default();
+        for x in &mut out[ilim..] {
+            *x = Complex64::default();
+        }
     }
 }
 
@@ -297,6 +364,7 @@ pub struct Emnr {
     ae_zeta_thresh: f64,
     ae_psi: f64,
     nmask: Vec<f64>,
+    post2: Post2,
     // Adapter between callers' block sizes and the core's.
     pending: Vec<f32>,
     ready: std::collections::VecDeque<f32>,
@@ -476,6 +544,7 @@ impl Emnr {
             ae_zeta_thresh: 0.75,
             ae_psi: 20.0,
             nmask: vec![0.0; msize],
+            post2: Post2::new(fsize, ovrlp, rate, msize),
             pending: Vec::with_capacity(bsize),
             // Enough output in hand that a sample can always be returned.
             ready: std::iter::repeat_n(0.0, bsize - 1).collect(),
@@ -535,6 +604,10 @@ impl Emnr {
             // Apply the mask, rebuild the Hermitian spectrum, inverse FFT.
             for i in 0..self.msize {
                 self.buf[i] = self.spectrum[i] * (self.gain * self.mask[i]);
+            }
+            if self.cfg.post2 {
+                let nlevel = self.cfg.post2_level.clamp(0.0, 100.0) / 100.0;
+                self.post2.apply(&self.spectrum, &mut self.buf[..self.msize], self.gain, nlevel);
             }
             for i in 1..(self.fsize - self.msize + 1) {
                 self.buf[self.fsize - i] = self.buf[i].conj();
@@ -875,7 +948,7 @@ mod tests {
         let hiss = noise(n, 0.03, 5);
         for gain_method in 0..=2 {
             for npe_method in 0..=2 {
-                let cfg = EmnrConfig { gain_method, npe_method, ae_run: true };
+                let cfg = EmnrConfig { gain_method, npe_method, ae_run: true, ..EmnrConfig::default() };
                 let mut nr = Emnr::new(fs, cfg);
                 let lat = nr.latency();
                 let mut x: Vec<f32> = speech.iter().zip(&hiss).map(|(a, b)| a + b).collect();
@@ -977,8 +1050,11 @@ mod tests {
                         .collect();
                     let mut got = x.clone();
                     // The harness runs WDSP on 256-sample blocks too.
-                    let mut nr =
-                        Emnr::with_core_block(48_000.0, 256, EmnrConfig { gain_method, npe_method, ae_run: ae });
+                    let mut nr = Emnr::with_core_block(
+                        48_000.0,
+                        256,
+                        EmnrConfig { gain_method, npe_method, ae_run: ae, ..EmnrConfig::default() },
+                    );
                     for chunk in got.chunks_mut(256) {
                         nr.process_block(chunk);
                     }

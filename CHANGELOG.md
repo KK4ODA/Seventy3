@@ -4,6 +4,39 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.2.3] - 2026-12-01
+
+### Fixed
+
+- NR3 removed most of the speech on SSB. RNNoise recognises a voice partly
+  by its pitch (85-250 Hz), and SSB audio usually has nothing below 300 Hz,
+  so it took voices for noise. NR3 now rebuilds a pitch region from the
+  voice's own harmonics when the audio has none, lets RNNoise hear it, and
+  takes it out again afterwards: SSB-band voices come through within a few
+  dB, with 25-35 dB less noise.
+- NR3 is now RNNoise 0.2 with its large 2024 model, the same code and model
+  as Thetis's NR3 (it was a Rust port of the 2017 original). Its delay is
+  30 ms.
+- Clicking a spot's callsign, park or frequency in the list didn't tune to
+  it: the text was selectable and took the click. Spots now show a pointing
+  hand and tune wherever you click.
+
+### Added
+
+- Band plan strip above the spectrum: US privileges for Extra, Advanced,
+  General and Technician (FCC Part 97, including the 60 m rules in force
+  from 13 February 2026), coloured by mode as on the ARRL chart. Your class
+  (Settings > Display) is highlighted; point at a segment for details.
+- NR2 "Noise post-processing", as in Thetis (Settings > Audio): puts back a
+  little of the removed noise to smooth the background. Off by default, as
+  in Thetis.
+
+### Changed
+
+- Quick Start Guide: the noise-reduction section describes each mode as it
+  now behaves (and its delay), when to use ANF and NB, why AGC is off, and
+  troubleshooting for distorted or chopped speech.
+
 ## [0.2.2] - 2026-11-30
 
 Every receive-audio processor is now checked with real speech: clean speech
