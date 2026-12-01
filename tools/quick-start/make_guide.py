@@ -56,7 +56,7 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 STATUS_NOTE = (
     f"<b>Version {VERSION}</b> adds the radio's audio through the computer's speakers, with noise reduction, "
     "plus a Tune button and calibration for every mode. It has been used on a real TS-480 with a DigiRig; "
-    "updates 0.2.1 and 0.2.2 fixed faults found there in NR2, NR3 and the noise blanker, so use 0.2.2 or "
+    "updates 0.2.1 to 0.2.3 fixed faults found there in NR2, NR3 and the noise blanker, so use 0.2.3 or "
     "later. If anything on your station doesn't match this guide, please report it (see the last page)."
 )
 
@@ -652,7 +652,7 @@ story += [
             [ui("No speakers found apart from the USB sound card"), f"Choose the output in "
              f"{ui('Settings' + SEP + 'Audio')}."],
             ["Audio is distorted or very quiet", "Check the input level meter in Settings > Audio (step 9)."],
-            ["Noise reduction distorts or chops the speech", f"Update to 0.2.2 or later ({ui('Settings' + SEP + 'About')}, "
+            ["Noise reduction distorts or chops the speech", f"Update to 0.2.3 or later ({ui('Settings' + SEP + 'About')}, "
              f"{ui('Check now')}): earlier versions had faults in NR2, NR3 and the noise blanker."],
             ["NR3 removes the speech", "Update to the latest version. Set the radio's SSB low cut to 100 Hz. "
              "If it still happens, use NR2 or NR4 and please report it."],

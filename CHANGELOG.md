@@ -4,7 +4,7 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
-## [Unreleased]
+## [0.2.3] - 2026-12-01
 
 ### Fixed
 
