@@ -360,7 +360,27 @@ fn display_tab(ui: &mut Ui, s: &mut Settings) {
         ui.label("");
         ui.checkbox(&mut d.pause_on_tx, "Pause the waterfall while transmitting");
         ui.end_row();
+
+        ui.label("Band plan");
+        ui.checkbox(&mut d.band_plan, "US privileges by licence class, above the spectrum");
+        ui.end_row();
+
+        ui.label("Your licence");
+        let shown = d.licence_class.map_or("Not set", |c| c.label());
+        egui::ComboBox::from_id_salt("licence").selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut d.licence_class, None, "Not set");
+            for c in crate::bandplan::LicenceClass::ALL {
+                ui.selectable_value(&mut d.licence_class, Some(c), c.label());
+            }
+        });
+        ui.end_row();
     });
+    hint(
+        ui,
+        "The band plan shows Extra, Advanced, General and Technician privileges (FCC Part 97, as of \
+         February 2026): red CW and data, green phone, grey CW only, blue 60 m, yellow SSB. Your class is \
+         highlighted; point at a segment for details.",
+    );
 }
 
 fn tuning_tab(ui: &mut Ui, s: &mut Settings) {

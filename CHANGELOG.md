@@ -23,6 +23,10 @@ manifest, so it is what the in-app "What's new" shows.
 
 ### Added
 
+- Band plan strip above the spectrum: US privileges for Extra, Advanced,
+  General and Technician (FCC Part 97, including the 60 m rules in force
+  from 13 February 2026), coloured by mode as on the ARRL chart. Your class
+  (Settings > Display) is highlighted; point at a segment for details.
 - NR2 "Noise post-processing", as in Thetis (Settings > Audio): puts back a
   little of the removed noise to smooth the background. Off by default, as
   in Thetis.

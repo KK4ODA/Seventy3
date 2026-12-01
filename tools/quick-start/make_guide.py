@@ -578,6 +578,9 @@ everyday = [
              f"(MHz), and press {ui('Enter')}."],
             ["Change one digit", "Point at the digit in the frequency display and turn the mouse wheel."],
             ["Change band or mode", "Use the buttons at the top. Each band remembers where you left it."],
+            ["See your privileges", f"The strip above the spectrum shows US privileges for each licence class "
+             f"(E, A, G, T): red CW and data, green phone, grey CW only. Set your class in "
+             f"{ui('Settings' + SEP + 'Display')} to highlight it; point at a segment for details."],
             ["Work a POTA activator", "Click the spot in the list, or its label on the waterfall. "
              "Seventy3 sets the frequency and mode."],
             ["Transmit", f"Hold {ui('Space')}, or click {ui('PTT')}. {ui('Esc')} always stops."],
