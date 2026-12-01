@@ -3,6 +3,7 @@
 pub mod library;
 pub mod palette;
 pub mod panadapter;
+pub mod profiles;
 pub mod settings;
 pub mod spots;
 pub mod theme;
@@ -53,6 +54,8 @@ pub struct LaunchOptions {
     pub zoom: Option<u32>,
     /// Open the recording library at start.
     pub open_library: bool,
+    /// Open the NR profiles at start.
+    pub open_profiles: bool,
     /// Options to pass on when restarting after an update.
     pub passthrough_args: Vec<String>,
     /// This run was started by an update; say so.
@@ -163,6 +166,9 @@ pub struct App {
     import_rx: Option<std::sync::mpsc::Receiver<(usize, Vec<String>)>>,
     /// An IQ + audio recording whose two halves are still being closed.
     iq_merge: Option<IqMerge>,
+    profiles: profiles::ProfilesUi,
+    /// Band and mode the automatic profile choice last saw.
+    auto_profile_seen: Option<(Option<String>, Option<String>)>,
 }
 
 /// The audio and IQ halves of an IQ recording, merged into one sidecar once
@@ -318,6 +324,7 @@ impl App {
             update::clean_up_after_update(exe.clone());
         }
         let open_library = launch.open_library;
+        let open_profiles = launch.open_profiles;
         let updater = Updater::spawn(UpdaterConfig { exe: exe.clone(), ..UpdaterConfig::default() }, notify.clone());
         let mut toasts = Vec::new();
         if launch.just_updated {
@@ -376,6 +383,37 @@ impl App {
             rig_settings_at: None,
             import_rx: None,
             iq_merge: None,
+            profiles: {
+                let mut p = profiles::ProfilesUi::default();
+                p.open = open_profiles;
+                p
+            },
+            auto_profile_seen: None,
+        }
+    }
+
+    /// Switches to the profile marked for the band and mode, when they change
+    /// and automatic choice is on.
+    fn auto_profile(&mut self, rig: &RigState) {
+        if !self.settings.audio.auto_profile || !rig.connected {
+            self.auto_profile_seen = None;
+            return;
+        }
+        let band = band_for(rig.freq_hz).map(|b| format!("{}m", b.name));
+        let mode = rig.mode.map(|m| m.label().to_string());
+        let key = (band.clone(), mode.clone());
+        if self.auto_profile_seen.as_ref() == Some(&key) {
+            return;
+        }
+        self.auto_profile_seen = Some(key);
+        let dir = s73_eval::profile_store::default_dir();
+        let pick =
+            s73_eval::profile_store::auto_pick(self.profiles.list(&dir), band.as_deref(), mode.as_deref()).cloned();
+        if let Some(s) = pick
+            && s.profile.id != self.settings.audio.profile
+        {
+            profiles::apply(&mut self.settings.audio, &s);
+            self.toast(format!("Profile: {}", s.profile.name), theme::TEXT);
         }
     }
 
@@ -566,8 +604,21 @@ impl App {
         }
     }
 
-    /// WAV files dropped on the window go into the library.
+    /// WAV files dropped on the window go into the library; profile files
+    /// (.json) into the profiles.
     fn import_dropped(&mut self, ctx: &egui::Context) {
+        let json: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
+                .collect()
+        });
+        if !json.is_empty() {
+            let (text, ok) = self.profiles.import(&s73_eval::profile_store::default_dir(), &json);
+            self.toast(text, if ok { theme::OK } else { theme::WARN });
+        }
         let files: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -1187,16 +1238,28 @@ impl App {
                 ui.spacing_mut().slider_width = 70.0;
                 ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume");
             }
+            // One menu for the noise reducer and the profiles: it shows the
+            // profile's name while one is in use unchanged.
+            let dir = s73_eval::profile_store::default_dir();
+            let text = match self.profiles.current(&dir, a) {
+                Some((name, false)) => name,
+                Some((_, true)) => format!("{} *", a.dsp.nr.label()),
+                None => a.dsp.nr.label().to_string(),
+            };
+            let profiles = &mut self.profiles;
             egui::ComboBox::from_id_salt("tb_nr")
-                .selected_text(a.dsp.nr.label())
-                .width(64.0)
+                .selected_text(text)
+                .width(if width > 1180.0 { 120.0 } else { 64.0 })
                 .show_ui(ui, |ui| {
+                    ui.label(RichText::new("Noise reduction").small().color(theme::TEXT_DIM));
                     for m in NrMode::ALL {
                         ui.selectable_value(&mut a.dsp.nr, m, m.label()).on_hover_text(m.describe());
                     }
+                    ui.separator();
+                    profiles.menu_entries(ui, &dir, a);
                 })
                 .response
-                .on_hover_text("Noise reduction (settings in Settings > Audio)");
+                .on_hover_text("Noise reduction and profiles (settings in Settings > Audio). * means changed since the profile was chosen.");
             if width > 1060.0 {
                 ui.toggle_value(&mut a.dsp.anf, "ANF").on_hover_text("Auto notch: removes steady tones and carriers");
                 ui.toggle_value(&mut a.dsp.nb, "NB").on_hover_text("Noise blanker: removes clicks and pops");
@@ -1246,7 +1309,7 @@ impl App {
                 }
             });
         }
-        if width > 1250.0 {
+        if width > 1500.0 {
             let have = st.preroll_s >= 5.0;
             if ui
                 .add_enabled(running && have && st.recording.is_none(), egui::Button::new("⟲ Last min"))
@@ -1906,6 +1969,13 @@ impl eframe::App for App {
         let (check_now, install) = (updates_view.check_now, updates_view.install);
         self.recording_housekeeping(&rig, &audio_status);
         self.import_dropped(&ctx);
+        self.auto_profile(&rig);
+        {
+            let dir = s73_eval::profile_store::default_dir();
+            let band = band_for(rig.freq_hz).map(|b| format!("{}m", b.name));
+            let mode = rig.mode.map(|m| m.label().to_string());
+            self.profiles.show(&ctx, &dir, &mut self.settings.audio, band.as_deref(), mode.as_deref());
+        }
         let root = self.library_dir();
         for action in self.library.show(&ctx, &root, &audio_status, audio_status.recording.is_some()) {
             match action {

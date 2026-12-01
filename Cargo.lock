@@ -3643,6 +3643,7 @@ dependencies = [
  "fs4",
  "hound",
  "log",
+ "rustfft",
  "s73-dsp",
  "serde",
  "serde_json",

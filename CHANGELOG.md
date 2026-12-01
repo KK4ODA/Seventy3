@@ -25,6 +25,28 @@ manifest, so it is what the in-app "What's new" shows.
   WAV files on the window to import them.
 - Input channel choice for stereo sound cards (Settings > Audio).
 - `s73 recording list|import|repair|suggest`.
+- **NR profiles in the app**: a profile menu beside the NR switch (a `*`
+  marks changes since it was chosen) and a profile manager: save the
+  current settings as a profile, update, rename, mark it for bands and
+  modes, compare any two, roll back to any earlier version, delete, import
+  by dropping a `.json` file on the window. Optionally switches profile by
+  band and mode.
+- **Measuring and tuning noise reduction** (`docs/evaluation.md`):
+  - `s73 eval` scores profiles on your recording library or on mixture
+    sets: noise removed, speech kept, musical noise (and a version that
+    ignores residue far below the band noise), residual warble, level
+    pumping, onset smearing, CW tone SNR, impulse peaks, delay, CPU; with
+    clean references also STOI, ESTOI (and an SSB-band version), SI-SDR
+    and log-spectral distance. Averages come with bootstrap intervals over
+    recordings. Agrees with the 0.2.5 Python bench and with `pystoi`.
+  - `s73 mix` builds test sets from clean speech and band noise you
+    recorded, shaped by your receiver's passband and through a model of
+    the TS-480's AGC.
+  - `s73 optimise` tunes a profile for an objective (balanced, weak signal,
+    maximum quiet, natural, CW, low latency): screening, then CMA-ES on the
+    tuning set, the trade-offs found, and a check against the start on
+    recordings it wasn't tuned on. Reproducible with a seed.
+  - `s73 metrics` for one processed file against its clean original.
 
 - **`s73`, a command-line tool** that processes recordings with exactly the
   DSP engine the app uses (checked bit for bit against 0.2.5), validates NR

@@ -82,6 +82,11 @@ pub struct AudioSettings {
     /// No noise reduction while the radio is in a data mode (FSK/RTTY):
     /// decoders do better on the plain audio.
     pub nr_off_in_data: bool,
+    /// The NR profile last chosen (empty: none). The DSP settings may have
+    /// been changed since; compare to tell.
+    pub profile: String,
+    /// Choose a profile by band and mode when they change.
+    pub auto_profile: bool,
     pub recording: RecordingSettings,
     /// Which revision of the DSP defaults these settings have seen; see
     /// `migrate`. Missing (settings from 0.2.0) reads as 0, not as the
@@ -122,6 +127,8 @@ impl Default for AudioSettings {
             channel: ChannelSel::Mix,
             dsp: DspSettings::default(),
             nr_off_in_data: true,
+            profile: String::new(),
+            auto_profile: false,
             recording: RecordingSettings::default(),
             defaults_rev: DEFAULTS_REV,
         }

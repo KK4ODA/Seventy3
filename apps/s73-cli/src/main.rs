@@ -30,6 +30,13 @@ USAGE:
   s73 process --profile <profile> --in <in.wav> --out <out.wav>
               [--align] [--channel mix|left|right] [--encoding float32|pcm16|pcm24]
   s73 batch --profile <profile> --out <dir> [--align] [--channel ...] <in.wav>...
+  s73 mix --speech <dir|file.wav> --noise <noise.wav|library> --out <dir>
+          [--snr 0,5,10,15] [--seconds 20] [--agc rig|none] [--seed N] [--split train|validation|test]
+  s73 eval --dataset <mix dir|library|recording.json> --profile <profile> [--profile ...]
+           [--jobs N] [--seed N] [--report report.md]
+  s73 optimise --dataset <...> --start <profile> --out <dir> [--objective balanced] [--budget 120]
+               [--seed 7] [--jobs N] [--params a,b] [--max-params 6] [--compare <profile>]...
+  s73 metrics --ref <clean.wav> --out <processed.wav> [--in <noisy.wav>] [--from <s>] [--to <s>]
   s73 recording list [--dir <library>]
   s73 recording import [--dir <library>] <file.wav>...
   s73 recording repair [--dir <library>]
@@ -38,7 +45,8 @@ USAGE:
 <profile> is a profile file or a factory profile id (see `s73 profile list`).
 Processing runs at 48 kHz in 480-sample blocks; other input rates are converted
 with the same resampler as the live engine. --align moves the output earlier by
-the chain's latency so it lines up with the input. The recording library is
+the chain's latency so it lines up with the input. Objectives for optimise:
+balanced, weak-signal, maximum-quiet, natural, cw, low-latency. The recording library is
 Documents/Seventy3/Recordings unless --dir says otherwise; `suggest` prints
 noise-only, speech and impulse stretches for a person to check.";
 
@@ -72,6 +80,10 @@ fn main() -> ExitCode {
         ["process", rest @ ..] => process_cmd(rest),
         ["batch", rest @ ..] => batch_cmd(rest),
         ["recording", rest @ ..] => recording_cmd(rest),
+        ["metrics", rest @ ..] => metrics_cmd(rest),
+        ["mix", rest @ ..] => mix_cmd(rest),
+        ["eval", rest @ ..] => eval_cmd(rest),
+        ["optimise" | "optimize", rest @ ..] => optimise_cmd(rest),
         ["help"] | ["--help"] | ["-h"] | [] => {
             println!("{USAGE}");
             Ok(())
@@ -171,6 +183,256 @@ fn diff(a: &str, b: &str) -> Result<(), String> {
 }
 
 /// The value after `name` in `args`, if given.
+/// Every value of a repeatable option.
+fn opts(args: &[&str], name: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].to_string()).collect()
+}
+
+fn jobs(args: &[&str]) -> Result<usize, String> {
+    match opt(args, "--jobs")? {
+        Some(v) => v.parse().map_err(|e| format!("--jobs: {e}")),
+        None => Ok(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8)),
+    }
+}
+
+fn num_opt<T: std::str::FromStr>(args: &[&str], name: &str, default: T) -> Result<T, String>
+where
+    T::Err: std::fmt::Display,
+{
+    match opt(args, name)? {
+        Some(v) => v.parse().map_err(|e| format!("{name}: {e}")),
+        None => Ok(default),
+    }
+}
+
+fn split_arg(v: &str) -> Result<recording::Split, String> {
+    match v {
+        "train" | "tuning" => Ok(recording::Split::Train),
+        "validation" | "checking" => Ok(recording::Split::Validation),
+        "test" => Ok(recording::Split::Test),
+        o => Err(format!("unknown split {o}")),
+    }
+}
+
+fn mix_cmd(args: &[&str]) -> Result<(), String> {
+    use s73_eval::mix;
+    let speech = opt(args, "--speech")?.ok_or("--speech is needed")?;
+    let noise = opt(args, "--noise")?.ok_or("--noise is needed")?;
+    let out = opt(args, "--out")?.ok_or("--out is needed")?;
+    let snrs: Vec<f64> = opt(args, "--snr")?
+        .unwrap_or_else(|| "0,5,10,15".into())
+        .split(',')
+        .map(|v| v.trim().parse::<f64>().map_err(|e| format!("--snr: {e}")))
+        .collect::<Result<_, _>>()?;
+    let seconds: f64 = num_opt(args, "--seconds", 20.0)?;
+    let agc = match opt(args, "--agc")?.as_deref() {
+        None | Some("rig") => true,
+        Some("none") => false,
+        Some(o) => return Err(format!("--agc: unknown {o}")),
+    };
+    let split = opt(args, "--split")?.as_deref().map(split_arg).transpose()?;
+    let speakers = mix::load_speakers(Path::new(&speech), seconds)?;
+    let noise = mix::load_noise(Path::new(&noise))?;
+    let cfg = mix::MixConfig { snrs, seconds, agc, seed: num_opt(args, "--seed", 73)?, split };
+    let idx = mix::build(&speakers, &noise, &cfg, Path::new(&out))?;
+    println!("{}", serde_json::to_string_pretty(&idx).unwrap());
+    Ok(())
+}
+
+fn eval_cmd(args: &[&str]) -> Result<(), String> {
+    use s73_eval::{dataset, evaluate, report};
+    let path = opt(args, "--dataset")?.ok_or("--dataset is needed")?;
+    let profiles = opts(args, "--profile");
+    if profiles.is_empty() {
+        return Err("--profile is needed".into());
+    }
+    let seed: u64 = num_opt(args, "--seed", 7)?;
+    let ds = dataset::load(Path::new(&path), seed)?;
+    for w in &ds.warnings {
+        eprintln!("s73: {w}");
+    }
+    let jobs = jobs(args)?;
+    let mut results = Vec::new();
+    let mut docs = Vec::new();
+    for spec in &profiles {
+        let v = load(spec)?;
+        eprintln!("s73: evaluating {spec} on {} items", ds.items.len());
+        let ev = evaluate::evaluate_dataset(&ds, &v.params, jobs);
+        let mut sums = vec![(None, ev.summary(None, seed))];
+        for sp in [recording::Split::Train, recording::Split::Validation, recording::Split::Test] {
+            if !ds.split(sp).is_empty() {
+                sums.push((Some(sp), ev.summary(Some(sp), seed)));
+            }
+        }
+        docs.push(json!({
+            "profile": spec, "id": v.profile.id,
+            "summary": sums.iter().map(|(sp, s)| json!({"split": sp, "summary": s})).collect::<Vec<_>>(),
+            "items": ev.per_item.iter().map(|(id, sp, r)| json!({"id": id, "split": sp, "scores": r})).collect::<Vec<_>>(),
+        }));
+        results.push((spec.clone(), sums));
+    }
+    if let Some(rp) = opt(args, "--report")? {
+        std::fs::write(&rp, report::eval_report(&ds, &path, &results)).map_err(|e| format!("{rp}: {e}"))?;
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "format": "seventy3.eval-results", "format_version": 1,
+            "s73": env!("CARGO_PKG_VERSION"), "dsp": s73_dsp::profile::current_dsp_info(),
+            "dataset": {"path": path, "fingerprint": ds.hash, "summary": ds.summary(), "readiness": ds.readiness()},
+            "profiles": docs,
+        }))
+        .unwrap()
+    );
+    Ok(())
+}
+
+fn optimise_cmd(args: &[&str]) -> Result<(), String> {
+    use s73_eval::objective::Objective;
+    use s73_eval::{dataset, evaluate, optimise, report};
+    let path = opt(args, "--dataset")?.ok_or("--dataset is needed")?;
+    let start_spec = opt(args, "--start")?.ok_or("--start is needed")?;
+    let out = PathBuf::from(opt(args, "--out")?.ok_or("--out is needed")?);
+    let objective = match opt(args, "--objective")? {
+        Some(o) => Objective::parse(&o).ok_or_else(|| format!("unknown objective {o}"))?,
+        None => Objective::Balanced,
+    };
+    let cfg = optimise::Config {
+        objective,
+        budget: num_opt(args, "--budget", 120)?,
+        seed: num_opt(args, "--seed", 7)?,
+        jobs: jobs(args)?,
+        only: opt(args, "--params")?.map(|v| v.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default(),
+        max_params: num_opt(args, "--max-params", 6)?,
+    };
+    let start = load(&start_spec)?;
+    let ds = dataset::load(Path::new(&path), cfg.seed)?;
+    for w in ds.warnings.iter().chain(ds.readiness().iter()) {
+        eprintln!("s73: ⚠ {w}");
+    }
+    let t0 = Instant::now();
+    let progress = |t: &optimise::Trial| {
+        eprintln!(
+            "s73: {:>4} {:<7} score {:>7.2}{} noise {:>5.1} dB kept {:>5.1} dB MN {:.2}  ({:.0} s)",
+            t.n,
+            t.phase,
+            t.score.value,
+            if t.score.feasible { " " } else { "✗" },
+            t.train.get("noise_removed_db").copied().unwrap_or(f64::NAN),
+            t.train.get("speech_kept_db").copied().unwrap_or(f64::NAN),
+            t.train.get("musical_noise_audible").copied().unwrap_or(f64::NAN),
+            t0.elapsed().as_secs_f64()
+        );
+    };
+    let o = optimise::optimise(&ds, &start.params, &cfg, &progress)?;
+    let best = o.best.clone().ok_or("no result")?;
+
+    // Other profiles on the checking set, for the report.
+    let val: Vec<&dataset::Item> = ds.split(recording::Split::Validation);
+    let mut compared = Vec::new();
+    if !val.is_empty() {
+        for spec in opts(args, "--compare") {
+            let v = load(&spec)?;
+            let ev = evaluate::evaluate(&val, &v.params, cfg.jobs);
+            compared.push((spec, ev.summary(None, cfg.seed)));
+        }
+    }
+    let same = |a: &Value, b: Option<&Value>| match (a.as_f64(), b.and_then(Value::as_f64)) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+        _ => Some(a) == b,
+    };
+    let changes: Vec<(String, String, String)> = best
+        .map()
+        .iter()
+        .filter(|(k, v)| !same(v, start.params.map().get(*k)))
+        .map(|(k, v)| (k.clone(), start.params.map().get(k).map(|x| x.to_string()).unwrap_or_default(), v.to_string()))
+        .collect();
+
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let now = s73_eval::time::Utc::now();
+    let mut prof = Profile::new(
+        &format!("tuned-{}-{}", objective.id(), now.compact().to_lowercase()),
+        &format!("Tuned ({}) {}", objective.id(), &now.iso()[..10]),
+        &best,
+    );
+    prof.created_utc = Some(now.iso());
+    prof.derived_from = Some(profile::DerivedFrom { id: start.profile.id.clone(), revision: start.profile.revision });
+    prof.applies_to = start.profile.applies_to.clone();
+    let check = o.check.as_ref().map(|c| json!({"verdict": c.verdict, "difference": c.difference, "ci95": c.difference_ci95, "start": c.start.mean, "tuned": c.best.mean}));
+    prof.provenance = Some(json!({
+        "tool": format!("s73 {}", env!("CARGO_PKG_VERSION")), "method": "screening + CMA-ES",
+        "objective": objective.id(), "seed": cfg.seed, "evaluations": o.trials.len(),
+        "dataset": {"fingerprint": ds.hash, "summary": ds.summary()}, "tuned": o.tuned,
+        "train": o.trials[o.best_trial].train, "check": check,
+    }));
+    prof.notes = format!(
+        "Tuned by s73 optimise for {} from {}. {}",
+        objective.id(),
+        start.profile.id,
+        o.check
+            .as_ref()
+            .map_or("Not checked on held-out audio.".to_string(), |c| format!("On held-out audio: {}.", c.verdict))
+    );
+    let prof_path = out.join("profile.json");
+    std::fs::write(&prof_path, prof.to_json()).map_err(|e| format!("{}: {e}", prof_path.display()))?;
+    let report = report::optimise_report(&ds, &path, &start_spec, &o, &compared, &changes);
+    std::fs::write(out.join("report.md"), report).map_err(|e| format!("{}: {e}", out.display()))?;
+    std::fs::write(out.join("results.json"), serde_json::to_string_pretty(&o).unwrap_or_default())
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "profile": prof_path, "report": out.join("report.md"), "tuned": o.tuned,
+            "changes": changes, "check": check, "evaluations": o.trials.len(),
+        }))
+        .unwrap()
+    );
+    Ok(())
+}
+
+/// Reference-based measures of a processed file against its clean original
+/// (48 kHz after conversion), over an optional stretch.
+fn metrics_cmd(args: &[&str]) -> Result<(), String> {
+    use s73_eval::metrics::{self as m, StoiKind};
+    let read = |name: &str| -> Result<Option<Vec<f32>>, String> {
+        match opt(args, name)? {
+            Some(p) => Ok(Some(wav::read(Path::new(&p))?.mono_48k(ChannelSel::Mix))),
+            None => Ok(None),
+        }
+    };
+    let s = read("--ref")?.ok_or("--ref is needed")?;
+    let y = read("--out")?.ok_or("--out is needed")?;
+    let x = read("--in")?;
+    let num = |name: &str| -> Result<Option<f64>, String> {
+        opt(args, name)?.map(|v| v.parse::<f64>().map_err(|e| format!("{name}: {e}"))).transpose()
+    };
+    let n = s.len().min(y.len());
+    let a = (num("--from")?.unwrap_or(0.0) * f64::from(RATE)) as usize;
+    let b = num("--to")?.map_or(n, |t| ((t * f64::from(RATE)) as usize).min(n));
+    if a >= b {
+        return Err("empty stretch".into());
+    }
+    let (s, y) = (&s[a..b], &y[a..b]);
+    let mut out = json!({
+        "stoi": m::stoi(s, y, RATE, StoiKind::Stoi, 15),
+        "estoi": m::stoi(s, y, RATE, StoiKind::Estoi, 15),
+        "stoi_ssb": m::stoi(s, y, RATE, StoiKind::Stoi, 13),
+        "estoi_ssb": m::stoi(s, y, RATE, StoiKind::Estoi, 13),
+        "si_sdr_db": m::si_sdr(s, y),
+        "seg_snr_db": m::seg_snr_db(s, y),
+        "lsd_db": m::lsd_db(s, y),
+        "speech_kept_db": m::speech_kept_db(s, y),
+        "onset_smear_ms": m::onset_smear_ms(s, y),
+        "clipped": m::clipped(y),
+    });
+    if let Some(x) = x {
+        let x = &x[a..b.min(x.len())];
+        out["pause_removed_db"] = json!(m::pause_removed_db(s, x, y));
+    }
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    Ok(())
+}
+
 fn library(args: &[&str]) -> Result<PathBuf, String> {
     Ok(opt(args, "--dir")?.map(PathBuf::from).unwrap_or_else(recording::default_recordings_dir))
 }

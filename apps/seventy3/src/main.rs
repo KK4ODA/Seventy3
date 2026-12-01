@@ -13,6 +13,7 @@ Usage: seventy3 [options]
 
   --demo                 Run with a simulated rig and IF (no hardware needed)
   --library              Open the recording library at start
+  --profiles             Open the NR profiles at start
   --opengl               Use the OpenGL renderer instead of Direct3D/Vulkan/Metal
   --help                 Show this help
 
@@ -39,6 +40,7 @@ fn main() -> eframe::Result {
             }
             "--updated" => launch.just_updated = true,
             "--library" => launch.open_library = true,
+            "--profiles" => launch.open_profiles = true,
             "--screenshot" => launch.screenshot = args.next().map(Into::into),
             "--screenshot-after" => {
                 if let Some(s) = args.next().and_then(|v| v.parse::<f64>().ok()) {
