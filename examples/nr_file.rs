@@ -42,7 +42,7 @@ fn main() {
     let out = std::path::PathBuf::from(args.next().unwrap_or_else(|| ".".into()));
     std::fs::create_dir_all(&out).unwrap();
     let raw = std::fs::read(&input).expect("read input");
-    let x: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let x: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     let n = x.len() / BLOCK * BLOCK;
     let x = &x[..n];
     println!(
