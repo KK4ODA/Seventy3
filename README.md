@@ -18,6 +18,10 @@ the rig's audio through the computer with Thetis-style noise reduction.
 reference and troubleshooting. It's ready to print or share, and it's also
 attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
 
+**Seventy3 Lite** brings the noise reduction, recording and Audio Lab to
+any radio's receive audio, on Windows, Linux and macOS, without the IF tap:
+see [`docs/lite.md`](docs/lite.md).
+
 ## What it does
 
 - **Panadapter and waterfall centred on the dial.** Zoom from about 1.6 MHz
@@ -42,6 +46,11 @@ attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
   **NR4** (libspecbleach). NR2 and NR4 are tuned on real 80 m audio for a
   smooth background without "musical" chirping (`tools/nr-bench`). Muted
   while you transmit.
+- **Recording library.** Record the receive audio before and after noise
+  reduction (or the sound card's raw samples, or the IF tap as IQ), with the
+  frequency, mode and radio settings stored alongside; save the last minute
+  after the fact; label recordings and mark noise, speech and clicks for
+  tuning noise reduction later. See [`docs/recordings.md`](docs/recordings.md).
 - **Tune button** for an external antenna tuner: drops to 20 W (adjustable)
   in AM, sends a carrier for up to 10 s, then restores your power and mode.
 - **Calibration** for the RTL-SDR's crystal error and the rig's offsets.
@@ -58,11 +67,13 @@ attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
 
 ## Status
 
-Version 0.2.0. Version 0.1 has been used on a real TS-480 with an RTL-SDR on
-the IF tap; this release adds what that showed was missing. Everything works
-against the built-in TS-480 simulator and synthetic IF and is covered by
-automated tests. The audio path has been run end to end on simulated sound
-cards, **but not yet with a DigiRig on Windows**.
+Version 0.3.0. The panadapter, CAT control and receive audio have been used
+on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
+the recording library, measuring and tuning noise reduction (`s73`), the
+Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.
+These are covered by automated tests and have run on simulated sound cards
+and the built-in simulator, **but not yet on real hardware**: reports of
+how they behave with real radios and sound cards are welcome.
 
 ## Hardware
 
@@ -152,7 +163,7 @@ from this project's release workflow. The previous version is kept as
 The TS-480 up-converts everything it receives to 73.095 MHz using a local
 oscillator above the signal, so the dial frequency always sits at the IF
 centre and the spectrum there is **mirrored**: a station 1 kHz above the dial
-appears 1 kHz below 73.095 MHz. `src/dsp/ifmap.rs` captures that mapping and
+appears 1 kHz below 73.095 MHz. `apps/seventy3/src/dsp/ifmap.rs` captures that mapping and
 the calibration.
 
 The RTL-SDR is tuned about 150 kHz above the IF so its DC spike lands away
@@ -160,20 +171,28 @@ from the dial. Each block of samples then goes through DC removal, a frequency s
 that puts the dial at 0 Hz, un-mirroring, a cascade of halfband decimators
 for zoom, and a Blackman-Harris windowed FFT with 50 % overlap. The output is
 spectrum frames whose axis is simply "Hz from the dial"
-(`src/dsp/spectrum.rs`).
+(`apps/seventy3/src/dsp/spectrum.rs`).
 
-Receive audio (`src/audio/`) runs on its own thread: the input sound card's
+Receive audio runs on its own thread (`crates/s73-audio`): the input sound card's
 samples are resampled to 48 kHz and processed in 10 ms blocks (noise
 blanker → band-pass → auto-notch → NR → AGC), then resampled to the output
 card's rate. A slow control loop trims that resampler so the two cards'
-clocks can't drift the delay or starve the output. NR2 is a port of WDSP's
+clocks can't drift the delay or starve the output. The DSP chain and the noise
+reducers are in `crates/s73-dsp`, shared with the `s73` command-line tool, so
+recordings processed offline sound exactly as they would live. NR2 is a port of WDSP's
 `emnr.c`, NR1 and the auto-notch of `anr.c` and `anf.c`; `tools/wdsp-reference/`
 builds the original C and compares them sample by sample.
 
-The rig thread (`src/rig/`) polls `IF;` ten times a second, coalesces rapid
+The rig thread (`apps/seventy3/src/rig/`) polls `IF;` ten times a second, coalesces rapid
 tuning commands, and owns the transmit safety rules. The demo uses the same
-code paths with a simulated TS-480 (`src/rig/sim.rs`) and a synthetic IF made
-of voice, CW, FT8 and carrier signals (`src/sdr/synth.rs`).
+code paths with a simulated TS-480 (`apps/seventy3/src/rig/sim.rs`) and a synthetic IF made
+of voice, CW, FT8 and carrier signals (`apps/seventy3/src/sdr/synth.rs`).
+
+The repository is a Cargo workspace ([ADR-0002](docs/adr/0002-workspace-and-shared-crates.md)):
+`crates/s73-dsp` (DSP, NR, parameter registry, profiles), `crates/s73-audio`
+(sound cards), `crates/s73-eval` (WAV and offline tooling), `apps/seventy3`
+(this app) and `apps/s73-cli` (the `s73` tool). Design notes are in
+[`docs/design/`](docs/design/) and decisions in [`docs/adr/`](docs/adr/).
 
 ## Building
 
@@ -185,8 +204,18 @@ cargo run --release -- --demo
 ```
 
 ```bash
-cargo test
+cargo test --workspace
 ```
+
+The `s73` tool processes recordings with the same engine and checks NR
+profiles (parameters: [`docs/nr-parameters.md`](docs/nr-parameters.md)):
+
+```bash
+cargo run --release -p s73-cli -- process --profile factory:ssb-nr2 --in in.wav --out out.wav
+```
+
+and manages the recording library (`s73 recording list|import|repair|suggest`,
+see [`docs/recordings.md`](docs/recordings.md)).
 
 Settings are saved to `%APPDATA%\Seventy3\config\settings.json`; the log is
 `%LOCALAPPDATA%\Seventy3\data\seventy3.log` (`SEVENTY3_LOG=trace` logs every

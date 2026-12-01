@@ -1,0 +1,31 @@
+[package]
+name = "seventy3-lite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Seventy3's noise reduction, recording and Audio Lab for any radio's receive audio"
+repository.workspace = true
+license.workspace = true
+readme = "../../README.md"
+publish.workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+directories = "6"
+png = "0.18"
+rustfft.workspace = true
+# Read-only CAT: Kenwood/Elecraft serial, rigctld (TCP), flrig (XML-RPC).
+serialport = { version = "4.10", default-features = false }
+ureq = "3.5"
+s73-dsp.workspace = true
+s73-audio.workspace = true
+s73-eval.workspace = true
+s73-ui.workspace = true
+s73-app.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

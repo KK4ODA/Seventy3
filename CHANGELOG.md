@@ -4,6 +4,102 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.3.0] - 2026-12-01
+
+### Added
+
+- **Seventy3 Lite** (`docs/lite.md`): the noise reduction, recording,
+  library, profiles and Audio Lab for any radio's receive audio (a USB sound
+  card, the radio's own USB audio, a line input, or a WAV file), on
+  Windows, Linux (AppImage) and macOS (Apple silicon and Intel). A compact
+  window with input and output meters, the noise reducers with a depth
+  control, a big bypass (or hold Space) that plays the unprocessed audio in
+  step with the processed, REC and Last min, a live spectrogram; optional
+  read-only CAT (Kenwood/Elecraft serial, Hamlib rigctld, flrig) for
+  recording details and profiles by band and mode; a loopback test that
+  finds the output feeding back into the input; signed updates.
+- `s73` for Linux and macOS as well as Windows.
+- **Recording.** REC in the toolbar records the receive audio into a library
+  (Documents\Seventy3\Recordings): *paired* (the audio before and after noise
+  reduction, sample-aligned, the default), *raw* (the sound card's own
+  samples), *processed* (what you hear) or *IQ + audio* (the IF tap as IQ as
+  well, 0 Hz at the dial). Each recording has a JSON sidecar with the
+  frequency, mode, the radio's AGC/NR/NB/preamp/attenuator/RF gain, your
+  station, the sound card and every DSP setting. Recording never makes the
+  audio wait for the disk, survives a crash with at most a second lost, and
+  stops cleanly when the disk is nearly full. **Last min** saves the minute
+  before you pressed it. Details: `docs/recordings.md`.
+- **Recording library** (toolbar > Library): search and filter, play
+  recordings as recorded or through the current noise reduction, mark
+  stretches (noise only, speech, CW, impulse noise, challenging, exclude)
+  on the waveform or have them suggested, classes, ratings and notes. Drop
+  WAV files on the window to import them.
+- Input channel choice for stereo sound cards (Settings > Audio).
+- `s73 recording list|import|repair|suggest`.
+- **NR profiles in the app**: a profile menu beside the NR switch (a `*`
+  marks changes since it was chosen) and a profile manager: save the
+  current settings as a profile, update, rename, mark it for bands and
+  modes, compare any two, roll back to any earlier version, delete, import
+  by dropping a `.json` file on the window. Optionally switches profile by
+  band and mode.
+- **Measuring and tuning noise reduction** (`docs/evaluation.md`):
+  - `s73 eval` scores profiles on your recording library or on mixture
+    sets: noise removed, speech kept, musical noise (and a version that
+    ignores residue far below the band noise), residual warble, level
+    pumping, onset smearing, CW tone SNR, impulse peaks, delay, CPU; with
+    clean references also STOI, ESTOI (and an SSB-band version), SI-SDR
+    and log-spectral distance. Averages come with bootstrap intervals over
+    recordings. Agrees with the 0.2.5 Python bench and with `pystoi`.
+  - `s73 mix` builds test sets from clean speech and band noise you
+    recorded, shaped by your receiver's passband and through a model of
+    the TS-480's AGC.
+  - `s73 optimise` tunes a profile for an objective (balanced, weak signal,
+    maximum quiet, natural, CW, low latency): screening, then CMA-ES on the
+    tuning set, the trade-offs found, and a check against the start on
+    recordings it wasn't tuned on. Reproducible with a seed.
+  - `s73 metrics` for one processed file against its clean original.
+- **Tuning wizard** (Profiles > Tune with your recordings…;
+  `docs/ai-tuning.md`): on the recordings marked for tuning, run the
+  built-in optimiser with progress and a verdict on recordings it wasn't
+  tuned on, or export a package for an AI coding agent: the dataset with
+  fixed splits, the start profile, the schemas, the `s73` tool and a
+  generated prompt, with the location and callsign only as you choose.
+  Results come back by dropping the profile on the window; the profile
+  manager shows where a profile came from and has Undo after Use.
+- `s73 package`.
+- **Audio Lab** (Library > Open in Lab; `docs/audio-lab.md`): a stretch of
+  a recording as it is and through two settings, switched instantly at the
+  same place, loudness-matched, with spectrograms and measures; settings
+  edited live and heard within a fraction of a second; save as profile;
+  export the whole recording (identical to `s73 process`); blind A/B test.
+
+- **`s73`, a command-line tool** that processes recordings with exactly the
+  DSP engine the app uses (checked bit for bit against 0.2.5), validates NR
+  profiles and prints the parameter schema: `s73 process`, `s73 batch`,
+  `s73 profile list|show|validate|diff|default`, `s73 schema`.
+- **NR profiles and a parameter registry**: every DSP setting is defined once
+  (type, unit, default, recommended range, hard limits, dependencies, effect),
+  and profiles are versioned JSON documents, strictly validated. The
+  parameter reference is in `docs/nr-parameters.md`. Factory profiles: SSB
+  (NR2), SSB gentle (NR4), SSB neural (NR3 + voice guard), SSB Thetis NR2,
+  Bypass.
+- More of the DSP is adjustable through profiles: the noise blanker's
+  isolation time, NR1 and auto-notch LMS settings, NR2's tuning constants and
+  NR4's frame size (defaults unchanged).
+- Noise reduction switches off in FSK (RTTY decoders do better without it);
+  Settings > Audio > Data modes.
+
+### Changed
+
+- The code is now a workspace of shared crates (DSP, audio, offline tooling,
+  shared windows, updates) and programs (Seventy3, Seventy3 Lite, `s73`).
+  Processing is unchanged at 48 kHz.
+- Sound cards that don't run at 48 kHz are converted with a windowed-sinc
+  resampler (flat to 0.45 of the lower rate, aliases below -60 dB) in place
+  of the cubic one; 48 kHz cards are untouched.
+- The log keeps messages from all of Seventy3's parts (recording, the
+  library, the engine), not only the app's.
+
 ## [0.2.5] - 2026-12-01
 
 ### Changed

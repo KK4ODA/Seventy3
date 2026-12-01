@@ -1,9 +1,12 @@
-"""Draws the Seventy3 icon: "73" on the app's dark panel colour, with a
-small spectrum trace under it at the larger sizes.
+"""Draws the Seventy3 icons: "73" on the app's dark panel colour, with a
+small spectrum trace under it at the larger sizes; Seventy3 Lite's has a
+blue "73" and "LITE" instead of the trace.
 
     python3 tools/make_icon.py
 
-Writes assets/icon/seventy3-<size>.png and assets/icon/seventy3.ico.
+Writes apps/seventy3/assets/icon/seventy3-<size>.png and seventy3.ico, and
+apps/seventy3-lite/assets/icon/seventy3-lite-<size>.png (up to 1024, for the
+macOS icon) and seventy3-lite.ico.
 Needs Pillow and the DejaVu Sans Bold font (Bitstream Vera licence)."""
 
 import glob
@@ -14,7 +17,8 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-OUT = os.path.join(REPO, "assets", "icon")
+OUT = os.path.join(REPO, "apps", "seventy3", "assets", "icon")
+OUT_LITE = os.path.join(REPO, "apps", "seventy3-lite", "assets", "icon")
 BG = (0x12, 0x16, 0x1D, 255)
 BORDER = (0x3A, 0x44, 0x52, 255)
 ACCENT = (0xFF, 0xB3, 0x47, 255)
@@ -30,7 +34,7 @@ def font(px):
     sys.exit("DejaVuSans-Bold.ttf not found")
 
 
-def draw(size):
+def draw(size, lite=False):
     # Draw large and scale down for clean edges.
     s = 1024
     im = Image.new("RGBA", (s, s), (0, 0, 0, 0))
@@ -46,8 +50,13 @@ def draw(size):
     box = d.textbbox((0, 0), text, font=f)
     w, h = box[2] - box[0], box[3] - box[1]
     cy = s * (0.5 if small else 0.40)
-    d.text((s / 2 - w / 2 - box[0], cy - h / 2 - box[1]), text, font=f, fill=ACCENT)
-    if not small:
+    d.text((s / 2 - w / 2 - box[0], cy - h / 2 - box[1]), text, font=f, fill=TRACE if lite else ACCENT)
+    if lite and not small:
+        f2 = font(int(s * 0.17))
+        b2 = d.textbbox((0, 0), "LITE", font=f2)
+        w2, h2 = b2[2] - b2[0], b2[3] - b2[1]
+        d.text((s / 2 - w2 / 2 - b2[0], s * 0.80 - h2 / 2 - b2[1]), "LITE", font=f2, fill=ACCENT)
+    elif not small:
         # A spectrum trace with one signal, as on the panadapter.
         y0 = s * 0.80
         pts = []
@@ -69,6 +78,12 @@ def main():
     ico_sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     images[256].save(os.path.join(OUT, "seventy3.ico"), sizes=[(n, n) for n in ico_sizes], append_images=[images[n] for n in ico_sizes if n != 256])
     print("wrote", OUT)
+    os.makedirs(OUT_LITE, exist_ok=True)
+    lite = {n: draw(n, lite=True) for n in SIZES + [512, 1024]}
+    for n, im in lite.items():
+        im.save(os.path.join(OUT_LITE, f"seventy3-lite-{n}.png"))
+    lite[256].save(os.path.join(OUT_LITE, "seventy3-lite.ico"), sizes=[(n, n) for n in ico_sizes], append_images=[lite[n] for n in ico_sizes if n != 256])
+    print("wrote", OUT_LITE)
 
 
 if __name__ == "__main__":

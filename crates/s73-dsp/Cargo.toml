@@ -1,0 +1,18 @@
+[package]
+name = "s73-dsp"
+description = "Seventy3's receive DSP: the audio chain and the NR1-NR4 noise reducers, shared by every Seventy3 product"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[build-dependencies]
+cc = "1"

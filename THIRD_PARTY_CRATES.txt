@@ -8,10 +8,10 @@ is shown and its authors are the copyright holders. The C and ported
 code (WDSP, libspecbleach, PFFFT, RNNoise) is covered in THIRD_PARTY.md.
 
 Summary:
-  MIT License: 215 crate(s)
+  MIT License: 216 crate(s)
   ISC License: 24 crate(s)
   Unicode License v3: 20 crate(s)
-  Apache License 2.0: 17 crate(s)
+  Apache License 2.0: 18 crate(s)
   BSD 3-Clause "New" or "Revised" License: 3 crate(s)
   Mozilla Public License 2.0: 3 crate(s)
   Boost Software License 1.0: 2 crate(s)
@@ -25,6 +25,7 @@ Apache License 2.0 (Apache-2.0)
 
 Used by:
   fragile 2.1.0  (by Armin Ronacher <armin.ronacher@active-4.com>)
+  hound 3.5.1  (by Ruud van Asseldonk <dev@veniogames.com>)
 
 
                                  Apache License
@@ -3274,6 +3275,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
+  fs4 1.1.0  (by Dan Burkert <dan@danburkert.com>, Al Liu <scygliu1@gmail.com>)
   unicode-properties 0.1.5  (by Charles Lew <crlf0710@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>)
   unicode-segmentation 1.13.3  (by kwantam <kwantam@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>)
   unicode-width 0.2.3  (by kwantam <kwantam@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>)

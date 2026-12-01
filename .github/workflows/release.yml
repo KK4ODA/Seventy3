@@ -1,18 +1,27 @@
 name: Release
 
-# Builds seventy3.exe on Windows, writes the update manifest (release.json),
-# signs it, and publishes a GitHub release with those files and the Quick
-# Start Guide (docs/Seventy3-Quick-Start.pdf).
+# Builds every product on its own platform, writes one update manifest
+# (release.json) listing every file with its size and SHA-256, signs it,
+# and publishes a GitHub release with those files and the Quick Start Guide
+# (docs/Seventy3-Quick-Start.pdf):
+#
+#   Windows: seventy3.exe, seventy3-lite.exe, s73.exe
+#   Linux:   Seventy3-Lite-x86_64.AppImage, s73-linux-x86_64
+#   macOS:   Seventy3-Lite-macOS.zip (ad-hoc signed app), s73-macos
+#
+# The Linux and macOS packaging scripts (tools/package) also run in CI on
+# every push, so they are tested before a release uses them.
 #
 # Start it by pushing a tag (v0.2.0), or from the Actions tab with a version
 # (the tag is then created on the chosen branch's commit).
 #
 # Signing: the SEVENTY3_SIGNING_KEY secret holds the Ed25519 private key
-# whose public half is in src/update.rs (TRUSTED_KEYS). The signature is
-# checked against the keys built into the exe, so a wrong secret fails the
-# run. Without the secret the release is left as a draft: installed copies
-# only accept signed updates. Add the secret and run this workflow again with
-# the same version to sign and publish it. See docs/releasing.md.
+# whose public half is in crates/s73-app/src/update.rs (TRUSTED_KEYS). The
+# signature is checked against the keys built into release-sign, so a wrong
+# secret fails the run. Without the secret the release is left as a draft:
+# installed copies only accept signed updates. Add the secret and run this
+# workflow again with the same version to sign and publish it. See
+# docs/releasing.md.
 
 on:
   push:
@@ -31,17 +40,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      commit: ${{ steps.v.outputs.commit }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-
       - name: Work out the version
+        id: v
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
@@ -60,9 +70,84 @@ jobs:
             echo "::error::Cargo.toml says $CARGO_VERSION but the release is $VERSION"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          if ! grep -q "^## \[$VERSION\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section for [$VERSION]"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked --workspace
+      - run: |
+          mkdir -p dist
+          cp target/release/seventy3.exe target/release/seventy3-lite.exe target/release/s73.exe dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-windows
+          path: dist/
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --release --locked -p seventy3-lite -p s73-cli
+      - run: tools/package/appimage.sh dist
+      - run: cp target/release/s73 dist/s73-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-linux
+          path: dist/
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: tools/package/macos-app.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-macos
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [version, windows, linux, macos]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Release notes from CHANGELOG.md
         run: |
@@ -71,26 +156,30 @@ jobs:
             index($0, "## [" v "]") == 1 { on = 1; next }
             on && /^## \[/ { exit }
             on { print }
-          ' CHANGELOG.md | sed -e '/./,$!d' > dist/notes.md
-          if [ ! -s dist/notes.md ]; then
+          ' CHANGELOG.md | sed -e '/./,$!d' > notes.md
+          if [ ! -s notes.md ]; then
             echo "::error::CHANGELOG.md has no section for [$VERSION]"
             exit 1
           fi
           {
-            cat dist/notes.md
+            cat notes.md
             echo
             echo '---'
             echo
-            echo '**Install:** download `seventy3.exe` below and run it; no installer needed. First time? Follow the **Quick Start Guide** (`Seventy3-Quick-Start.pdf`, below): it covers the RTL-SDR driver, connecting the TS-480, calibration and a first transmit test.'
+            echo '**Seventy3** (the TS-480 with an RTL-SDR on its IF): download `seventy3.exe` below and run it; no installer needed. First time? Follow the **Quick Start Guide** (`Seventy3-Quick-Start.pdf`).'
             echo
-            echo '**Already using Seventy3?** It offers this update by itself and installs it with one click. Updates are signed, and Seventy3 checks the signature and the SHA-256 of the program before installing.'
+            echo '**Seventy3 Lite** (any radio'"'"'s receive audio): `seventy3-lite.exe` for Windows, `Seventy3-Lite-x86_64.AppImage` for Linux, `Seventy3-Lite-macOS.zip` for macOS. See [docs/lite.md](https://github.com/'"$GITHUB_REPOSITORY"'/blob/main/docs/lite.md) for the first start on each system.'
+            echo
+            echo '**s73**, the command-line tool: `s73.exe`, `s73-linux-x86_64`, `s73-macos`.'
+            echo
+            echo '**Already installed?** Seventy3 and Seventy3 Lite (Windows and the Linux AppImage) offer this update by themselves and install it with one click; on macOS Lite links here. Updates are signed, and the signature and SHA-256 are checked before anything is installed.'
           } > release-body.md
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build
-        run: cargo build --release --locked
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: dist
 
       - name: Add the Quick Start Guide
         run: |
@@ -101,11 +190,21 @@ jobs:
             echo "::warning::The Quick Start Guide isn't for version $MINOR. Regenerate it with tools/quick-start/make_guide.py."
           fi
 
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the signing tool
+        run: |
+          sudo apt-get update && sudo apt-get install -y libasound2-dev
+          cargo build --release --locked -p seventy3 --bin release-sign
+
       - name: Write the update manifest
         run: |
-          cp target/release/seventy3.exe dist/
-          target/release/release-sign.exe manifest --version "$VERSION" --released "$(date -u +%F)" \
-            --notes-file dist/notes.md --out dist/release.json dist/seventy3.exe
+          ls -l dist
+          target/release/release-sign manifest --version "$VERSION" --released "$(date -u +%F)" \
+            --notes-file notes.md --out dist/release.json \
+            dist/seventy3.exe dist/seventy3-lite.exe dist/s73.exe \
+            dist/Seventy3-Lite-x86_64.AppImage dist/s73-linux-x86_64 \
+            dist/Seventy3-Lite-macOS.zip dist/s73-macos
           cat dist/release.json
 
       - name: Sign
@@ -117,20 +216,20 @@ jobs:
             echo "SIGNED=false" >> "$GITHUB_ENV"
             exit 0
           fi
-          target/release/release-sign.exe sign --in dist/release.json --out dist/release.json.sig
-          target/release/release-sign.exe verify --in dist/release.json --sig dist/release.json.sig
+          target/release/release-sign sign --in dist/release.json --out dist/release.json.sig
+          target/release/release-sign verify --in dist/release.json --sig dist/release.json.sig
           echo "SIGNED=true" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: seventy3-${{ env.VERSION }}-windows-x64
+          name: seventy3-${{ needs.version.outputs.version }}
           path: dist/
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          FILES="dist/seventy3.exe dist/release.json dist/Seventy3-Quick-Start.pdf"
+          FILES="dist/seventy3.exe dist/seventy3-lite.exe dist/s73.exe dist/Seventy3-Lite-x86_64.AppImage dist/s73-linux-x86_64 dist/Seventy3-Lite-macOS.zip dist/s73-macos dist/release.json dist/Seventy3-Quick-Start.pdf"
           if [ "$SIGNED" = "true" ]; then FILES="$FILES dist/release.json.sig"; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             # Re-run (usually to sign a draft): replace the files.
