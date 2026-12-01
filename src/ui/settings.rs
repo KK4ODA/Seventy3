@@ -403,7 +403,11 @@ fn tuning_tab(ui: &mut Ui, s: &mut Settings) {
         ui.end_row();
 
         ui.label("SSB clicks");
-        ui.checkbox(&mut t.ssb_click_centers_passband, "Put the clicked signal in the passband");
+        ui.checkbox(&mut t.ssb_click_centers_passband, "Centre the passband on the click").on_hover_text(
+            "Off: a click puts the carrier (the dial) where you click, so clicking a signal's \
+             edge on the waterfall brings the voice into the passband. On: the click becomes \
+             the middle of the passband.",
+        );
         ui.end_row();
 
         ui.label("Spot markers");
