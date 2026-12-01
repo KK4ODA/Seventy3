@@ -4,6 +4,16 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.3.1] - 2026-12-01
+
+### Fixed
+
+- Seventy3 Lite: while a WAV file plays, or a recording from the Library
+  plays through the noise reduction, **BYPASS** (and holding Space) now
+  plays it unprocessed and in step, as it does for the sound card; it did
+  nothing before. The live spectrogram now shows the file as well; it
+  stayed blank.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
