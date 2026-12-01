@@ -16,13 +16,19 @@
    or run it from the Actions tab with version `0.2.0` (it creates the tag on
    the branch you run it from).
 
-The workflow builds `seventy3.exe` on Windows, writes `release.json` (version,
-notes, size and SHA-256 of the exe), signs it, checks the signature against
-the keys built into that exe, and publishes the release with
-`seventy3.exe`, `release.json`, `release.json.sig` and the Quick Start Guide.
+The workflow builds each product on its own platform: `seventy3.exe`,
+`seventy3-lite.exe` and `s73.exe` on Windows; `Seventy3-Lite-x86_64.AppImage`
+and `s73-linux-x86_64` on Ubuntu 22.04; `Seventy3-Lite-macOS.zip` (a
+universal, ad-hoc signed app) and `s73-macos` on macOS. It then writes one
+`release.json` (version, notes, and the size and SHA-256 of every file),
+signs it, checks the signature against the built-in keys, and publishes the
+release with all of them, `release.json.sig` and the Quick Start Guide. The
+Linux and macOS packaging (`tools/package/`) also runs in CI on every push.
 
 Installed copies check `releases/latest` at startup and once a day, and
-offer the update with one click.
+offer the update with one click: Seventy3 and Lite on Windows, and the Lite
+AppImage on Linux, replace themselves; Lite on macOS links to the release
+page (an ad-hoc signed app can't be swapped in place safely yet).
 
 ## Licence notices
 
@@ -62,7 +68,7 @@ program, run the **Attach Quick Start Guide** workflow with the release's tag.
 ## The signing key
 
 Updates are accepted only if `release.json` is signed by a key listed in
-`TRUSTED_KEYS` in `src/update.rs`. The private key is the
+`TRUSTED_KEYS` in `crates/s73-app/src/update.rs`. The private key is the
 `SEVENTY3_SIGNING_KEY` repository secret (Settings → Secrets and variables →
 Actions): the base64 of a 32-byte Ed25519 seed, one line.
 

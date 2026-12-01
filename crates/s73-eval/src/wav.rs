@@ -68,16 +68,20 @@ impl Audio {
     }
 
     /// Mono at the chain's rate (48 kHz), resampled the way the live engine
-    /// resamples a sound card that runs at another rate. A 48 kHz file is
-    /// used as it is.
+    /// resamples a sound card that runs at another rate (windowed sinc). A
+    /// 48 kHz file is used as it is.
     pub fn mono_48k(&self, sel: ChannelSel) -> Vec<f32> {
         let mono = self.mono(sel);
         let rate = s73_dsp::chain::RATE;
         if self.rate == rate {
             return mono;
         }
+        let mut r = s73_dsp::blocks::SincResampler::new(f64::from(self.rate), f64::from(rate));
         let mut out = Vec::with_capacity(mono.len() * rate as usize / self.rate.max(1) as usize + 16);
-        s73_dsp::blocks::Resampler::new(f64::from(self.rate), f64::from(rate)).process(&mono, &mut out);
+        r.process(&mono, &mut out);
+        // Flush what it holds back, so the end isn't lost.
+        r.process(&vec![0.0; r.delay() + 1], &mut out);
+        out.truncate((mono.len() as u64 * u64::from(rate)).div_ceil(u64::from(self.rate.max(1))) as usize);
         out
     }
 }

@@ -21,7 +21,10 @@ s73-dsp = { path = "crates/s73-dsp" }
 s73-audio = { path = "crates/s73-audio" }
 s73-eval = { path = "crates/s73-eval" }
 s73-ui = { path = "crates/s73-ui" }
+s73-app = { path = "crates/s73-app" }
 egui = "0.37"
+# UI. wgpu is the default renderer; glow (OpenGL) is the fallback.
+eframe = { version = "0.37", features = ["glow"] }
 egui_extras = "0.37"
 rustfft = "6.4"
 serde = { version = "1", features = ["derive"] }

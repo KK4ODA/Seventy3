@@ -1,8 +1,10 @@
-//! A small logger: everything goes to a log file next to the settings (the
-//! Windows build has no console) and to stderr.
+//! A small logger: everything goes to a log file (the Windows builds have no
+//! console) and to stderr.
 //!
 //! The level comes from `SEVENTY3_LOG` (error, warn, info, debug, trace);
-//! the default is info. `trace` logs every CAT command and answer.
+//! the default is info. `trace` logs every CAT command and answer. Messages
+//! from Seventy3's own crates are kept; other libraries' only from warnings
+//! up.
 
 use std::fs::File;
 use std::io::Write;
@@ -19,7 +21,8 @@ struct Logger {
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= self.level && (metadata.target().starts_with("seventy3") || metadata.level() <= Level::Warn)
+        let ours = metadata.target().starts_with("seventy3") || metadata.target().starts_with("s73");
+        metadata.level() <= self.level && (ours || metadata.level() <= Level::Warn)
     }
 
     fn log(&self, record: &Record) {
@@ -54,13 +57,11 @@ impl Log for Logger {
     }
 }
 
-pub fn log_path() -> Option<PathBuf> {
-    crate::config::project_dirs().map(|d| d.data_local_dir().join("seventy3.log"))
-}
-
-pub fn init() {
+/// Starts logging to `path` (keeping the previous log as `.log.old`) and
+/// stderr.
+pub fn init(path: Option<PathBuf>) {
     let level = std::env::var("SEVENTY3_LOG").ok().and_then(|v| v.parse().ok()).unwrap_or(LevelFilter::Info);
-    let file = log_path().and_then(|path| {
+    let file = path.and_then(|path| {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok()?;
         }

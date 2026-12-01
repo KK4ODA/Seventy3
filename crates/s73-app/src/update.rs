@@ -32,7 +32,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::rig::Notify;
+use crate::Notify;
 
 pub const RELEASES_PAGE: &str = "https://github.com/KK4ODA/Seventy3/releases";
 pub const LATEST_RELEASE_API: &str = "https://api.github.com/repos/KK4ODA/Seventy3/releases/latest";
@@ -49,9 +49,21 @@ pub const TRUSTED_KEYS: &[&str] = &[
     "BxsyrzvbzNjGVOauOOOh2cQAkrtqDPcgwTSd4kkaoZg=",
 ];
 
-/// The program file in a release.
+/// Seventy3's program file in a release.
 pub fn program_name() -> &'static str {
     if cfg!(windows) { "seventy3.exe" } else { "seventy3" }
+}
+
+/// Seventy3 Lite's file in a release, for this system: the program on
+/// Windows, the AppImage on Linux, the zipped app on macOS.
+pub fn lite_asset() -> &'static str {
+    if cfg!(windows) {
+        "seventy3-lite.exe"
+    } else if cfg!(target_os = "macos") {
+        "Seventy3-Lite-macOS.zip"
+    } else {
+        "Seventy3-Lite-x86_64.AppImage"
+    }
 }
 
 /// The signed description of a release.
@@ -270,12 +282,14 @@ fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, Stri
     resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| format!("download failed: {e}"))
 }
 
-/// Looks for a release newer than `current`. `Ok(None)` means up to date.
+/// Looks for a release newer than `current` that has `asset` (the file
+/// this program updates from). `Ok(None)` means up to date.
 pub fn check(
     agent: &ureq::Agent,
     api_url: &str,
     current: &str,
     keys: &[VerifyingKey],
+    asset_name: &str,
 ) -> Result<Option<Available>, String> {
     let body = get_bytes(agent, api_url, 1 << 20)?;
     let release: GhRelease =
@@ -300,10 +314,10 @@ pub fn check(
         return Err(format!("release {} carries a manifest for {}", release.tag_name, manifest.version));
     }
     let program = manifest
-        .file(program_name())
+        .file(asset_name)
         .cloned()
-        .ok_or_else(|| format!("release {} has no {} for this system", manifest.version, program_name()))?;
-    let program_asset = asset(program_name())?;
+        .ok_or_else(|| format!("release {} has no {asset_name} for this system", manifest.version))?;
+    let program_asset = asset(asset_name)?;
     if program_asset.size != program.size {
         return Err("the program on GitHub doesn't match the signed manifest".into());
     }
@@ -451,8 +465,13 @@ pub struct UpdaterConfig {
     pub api_url: String,
     pub current_version: String,
     pub keys: Vec<VerifyingKey>,
-    /// The running program, captured at startup.
+    /// The running program (or AppImage), captured at startup.
     pub exe: Option<PathBuf>,
+    /// The release file this program is updated from.
+    pub asset: String,
+    /// Whether this copy can replace itself (a macOS app can't yet: the
+    /// update is offered from the releases page instead).
+    pub can_install: bool,
 }
 
 impl Default for UpdaterConfig {
@@ -465,6 +484,8 @@ impl Default for UpdaterConfig {
             current_version: env!("CARGO_PKG_VERSION").into(),
             keys: trusted_keys(),
             exe: std::env::current_exe().ok(),
+            asset: program_name().into(),
+            can_install: true,
         }
     }
 }
@@ -529,7 +550,7 @@ fn run(
                     continue;
                 }
                 set(UpdateState::Checking);
-                let result = check(&agent, &config.api_url, &config.current_version, &config.keys);
+                let result = check(&agent, &config.api_url, &config.current_version, &config.keys, &config.asset);
                 *lock(&last_check) = Some(Instant::now());
                 match result {
                     Ok(Some(a)) => {
@@ -545,6 +566,13 @@ fn run(
             }
             Command::Install => {
                 let UpdateState::Available(update) = lock(&state).clone() else { continue };
+                if !config.can_install {
+                    set(UpdateState::Failed(format!(
+                        "this copy can't update itself: download version {} from the releases page",
+                        update.version()
+                    )));
+                    continue;
+                }
                 let Some(exe) = config.exe.clone() else {
                     set(UpdateState::Failed("can't tell where Seventy3 is installed".into()));
                     continue;
@@ -567,7 +595,7 @@ fn run(
                 });
                 match result {
                     Ok(()) => {
-                        log::info!("Installed Seventy3 {version}");
+                        log::info!("Installed version {version}");
                         set(UpdateState::Installed { version });
                     }
                     Err(e) => {
@@ -752,8 +780,8 @@ mod tests {
         let api = fake_github("0.2.0", &program, &signer, &program);
         let agent = local_agent();
 
-        assert_eq!(check(&agent, &api, "0.2.0", &keys).unwrap(), None, "same version");
-        let update = check(&agent, &api, "0.1.0", &keys).unwrap().expect("newer release");
+        assert_eq!(check(&agent, &api, "0.2.0", &keys, program_name()).unwrap(), None, "same version");
+        let update = check(&agent, &api, "0.1.0", &keys, program_name()).unwrap().expect("newer release");
         assert_eq!(update.version(), "0.2.0");
 
         let dir = std::env::temp_dir().join(format!("seventy3-dl-{}", std::process::id()));
@@ -773,14 +801,14 @@ mod tests {
 
         // Signed by a key we don't trust.
         let api = fake_github("0.2.0", &program, &key(8), &program);
-        let err = check(&agent, &api, "0.1.0", &[key(7).verifying_key()]).unwrap_err();
+        let err = check(&agent, &api, "0.1.0", &[key(7).verifying_key()], program_name()).unwrap_err();
         assert!(err.contains("signature"), "{err}");
 
         // Correctly signed manifest, but the program on the server was swapped.
         let mut evil = program.clone();
         evil[0] ^= 1;
         let api = fake_github("0.2.0", &program, &key(7), &evil);
-        let update = check(&agent, &api, "0.1.0", &[key(7).verifying_key()]).unwrap().unwrap();
+        let update = check(&agent, &api, "0.1.0", &[key(7).verifying_key()], program_name()).unwrap().unwrap();
         let dir = std::env::temp_dir().join(format!("seventy3-evil-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("seventy3.new.exe");

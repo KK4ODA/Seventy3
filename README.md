@@ -18,6 +18,10 @@ the rig's audio through the computer with Thetis-style noise reduction.
 reference and troubleshooting. It's ready to print or share, and it's also
 attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
 
+**Seventy3 Lite** brings the noise reduction, recording and Audio Lab to
+any radio's receive audio, on Windows, Linux and macOS, without the IF tap:
+see [`docs/lite.md`](docs/lite.md).
+
 ## What it does
 
 - **Panadapter and waterfall centred on the dial.** Zoom from about 1.6 MHz

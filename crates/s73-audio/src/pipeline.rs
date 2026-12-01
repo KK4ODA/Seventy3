@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use s73_dsp::blocks::{ChannelSel, Resampler, downmix};
+use s73_dsp::blocks::{ChannelSel, InputResampler, downmix};
 use s73_dsp::chain::{BLOCK, Chain, DspSettings, RATE};
 use s73_dsp::params::{ALGORITHMS, ENGINE_VERSION, Params};
 use s73_eval::recording::{self, AudioSource, DspChange, DspSnapshot, Kind, Recording, Role, Stream};
@@ -290,6 +290,7 @@ impl Recorder {
         dsp: &DspSettings,
         latency: usize,
         pending48: usize,
+        held_back: usize,
     ) -> Result<Recorder, String> {
         let started = Utc::now();
         let mut meta = req.meta;
@@ -332,9 +333,9 @@ impl Recorder {
         if let Some(w) = &device {
             let mut s = mk(Role::Device, w, dev.rate, dev.channels, dev.encoding());
             // The 48 kHz streams begin with audio that arrived before the
-            // recording started (a partial block, and the resampler's two
-            // samples of history); the device stream begins after it.
-            s.start_offset_s = pending48 as f64 / f64::from(RATE) + 2.0 / f64::from(dev.rate.max(1));
+            // recording started (a partial block, and what the resampler
+            // holds back); the device stream begins after it.
+            s.start_offset_s = pending48 as f64 / f64::from(RATE) + held_back as f64 / f64::from(dev.rate.max(1));
             meta.streams.push(s);
         }
         if let Some(w) = &input {
@@ -454,11 +455,18 @@ impl Recorder {
     }
 }
 
+/// Which audio the monitor (a live spectrum) sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorTap {
+    Input,
+    Output,
+}
+
 /// See the module documentation.
 pub struct Pipeline {
     chain: Chain,
     dsp: DspSettings,
-    in_rs: Resampler,
+    in_rs: InputResampler,
     dev: DeviceFormat,
     sel: ChannelSel,
     mono: Vec<f32>,
@@ -470,6 +478,14 @@ pub struct Pipeline {
     busy: Duration,
     /// Peak input level since the last `take_peak`.
     in_peak: f32,
+    /// Bypass: the input, delayed by the chain's latency, in place of the
+    /// output (the chain keeps running, so switching back is instant).
+    bypass: bool,
+    /// 0 processed .. 1 bypassed, moving over 10 ms.
+    dry_mix: f32,
+    dry: std::collections::VecDeque<f32>,
+    monitor: Option<MonitorTap>,
+    monitor_buf: Vec<f32>,
 }
 
 impl Pipeline {
@@ -477,7 +493,7 @@ impl Pipeline {
         Pipeline {
             chain: Chain::new(dsp.clone()),
             dsp,
-            in_rs: Resampler::new(f64::from(RATE), f64::from(RATE)),
+            in_rs: InputResampler::new(f64::from(RATE), f64::from(RATE)),
             dev: DeviceFormat { rate: RATE, channels: 1, ..DeviceFormat::default() },
             sel,
             mono: Vec::with_capacity(8192),
@@ -487,13 +503,65 @@ impl Pipeline {
             results: Arc::new(Mutex::new(None)),
             busy: Duration::ZERO,
             in_peak: 0.0,
+            bypass: false,
+            dry_mix: 0.0,
+            dry: std::collections::VecDeque::new(),
+            monitor: None,
+            monitor_buf: Vec::new(),
         }
+    }
+
+    pub fn set_monitor(&mut self, tap: Option<MonitorTap>) {
+        self.monitor = tap;
+        if tap.is_none() {
+            self.monitor_buf = Vec::new();
+        }
+    }
+
+    /// Audio for the monitor since the last call (at most a second).
+    pub fn take_monitor(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.monitor_buf)
+    }
+
+    fn feed_monitor(&mut self, block: &[f32]) {
+        if self.monitor_buf.len() < RATE as usize {
+            self.monitor_buf.extend_from_slice(block);
+        }
+    }
+
+    /// Plays the input unprocessed (delayed to line up with the processed
+    /// audio), crossfading over 10 ms.
+    pub fn set_bypass(&mut self, on: bool) {
+        self.bypass = on;
+    }
+
+    pub fn bypassed(&self) -> bool {
+        self.bypass
+    }
+
+    /// Feeds the sound card's samples into the pre-roll only, without the
+    /// chain (while a file plays: the loopback test listens this way).
+    pub fn capture(&mut self, interleaved: &[f32]) {
+        for v in interleaved {
+            self.in_peak = self.in_peak.max(v.abs());
+        }
+        self.mono.clear();
+        downmix(interleaved, usize::from(self.dev.channels), self.sel, &mut self.mono);
+        self.in_rs.process(&self.mono, &mut self.at48);
+        let whole = self.at48.len() / BLOCK * BLOCK;
+        self.preroll.push(&self.at48[..whole]);
+        self.at48.drain(..whole);
+    }
+
+    /// The pre-roll's contents, oldest first.
+    pub fn preroll_snapshot(&self) -> Vec<f32> {
+        self.preroll.snapshot()
     }
 
     /// A new sound card (or the same one reopened). Any recording stops.
     pub fn set_device(&mut self, dev: DeviceFormat) {
         self.stop_recording(Ended::DeviceLost);
-        self.in_rs = Resampler::new(f64::from(dev.rate.max(1)), f64::from(RATE));
+        self.in_rs = InputResampler::new(f64::from(dev.rate.max(1)), f64::from(RATE));
         self.at48.clear();
         self.preroll.clear();
         self.dev = dev;
@@ -506,6 +574,8 @@ impl Pipeline {
     pub fn set_dsp(&mut self, dsp: DspSettings) {
         if dsp != self.dsp {
             self.chain.set_settings(dsp.clone());
+            // The latency may have changed: realign the bypass.
+            self.dry.clear();
             if let Some(r) = self.rec.as_mut() {
                 r.dsp_changed(&dsp);
             }
@@ -568,6 +638,15 @@ impl Pipeline {
             if let Some(w) = self.rec.as_mut().and_then(|r| r.input.as_mut()) {
                 w.push(block);
             }
+            if self.monitor == Some(MonitorTap::Input) {
+                self.feed_monitor(block);
+            }
+            // Keep the input `latency` samples back, to play in step with
+            // the output when bypassed.
+            if self.dry.is_empty() {
+                self.dry.extend(std::iter::repeat_n(0.0, self.chain.latency()));
+            }
+            self.dry.extend(block.iter().copied());
             let t0 = Instant::now();
             self.chain.process(block);
             self.busy += t0.elapsed();
@@ -576,6 +655,20 @@ impl Pipeline {
                     w.push(block);
                 }
                 r.frames48 += BLOCK as u64;
+            }
+            let step = 1.0 / (0.01 * RATE as f32);
+            let target = if self.bypass { 1.0 } else { 0.0 };
+            if self.dry_mix == 0.0 && target == 0.0 {
+                self.dry.drain(..BLOCK.min(self.dry.len()));
+            } else {
+                for v in block.iter_mut() {
+                    let d = self.dry.pop_front().unwrap_or(0.0);
+                    self.dry_mix += (target - self.dry_mix).clamp(-step, step);
+                    *v = *v * (1.0 - self.dry_mix) + d * self.dry_mix;
+                }
+            }
+            if self.monitor == Some(MonitorTap::Output) {
+                self.feed_monitor(block);
             }
             sink(block);
         }
@@ -600,7 +693,15 @@ impl Pipeline {
         if self.rec.is_some() {
             return Err("already recording".into());
         }
-        let r = Recorder::start(req, &self.dev, self.sel, &self.dsp, self.chain.latency(), self.at48.len())?;
+        let r = Recorder::start(
+            req,
+            &self.dev,
+            self.sel,
+            &self.dsp,
+            self.chain.latency(),
+            self.at48.len(),
+            self.in_rs.delay(),
+        )?;
         log::info!("recording to {}", r.sidecar.display());
         self.rec = Some(r);
         Ok(())
@@ -781,7 +882,7 @@ mod tests {
         // The input stream is the left channel, resampled as the CLI does.
         let left: Vec<f32> = x.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
         let mut want = Vec::new();
-        Resampler::new(44_100.0, f64::from(RATE)).process(&left, &mut want);
+        InputResampler::new(44_100.0, f64::from(RATE)).process(&left, &mut want);
         assert_eq!(input[..], want[..input.len()]);
 
         // And the processed stream is the chain run over the input stream.
@@ -870,6 +971,39 @@ mod tests {
         p.run(|_| {});
         assert!(p.recording().is_none());
         assert_eq!(wait(&p).ended, Ended::Duration);
+    }
+
+    #[test]
+    fn bypass_plays_the_input_in_step_and_switches_smoothly() {
+        let dsp = DspSettings { nr: NrMode::Nr2, ..DspSettings::default() };
+        let mut p = Pipeline::new(dsp.clone(), ChannelSel::Mix, 0);
+        p.set_device(DeviceFormat {
+            rate: 48_000,
+            channels: 1,
+            sample_format: "f32".into(),
+            ..DeviceFormat::default()
+        });
+        let lat = Chain::new(dsp).latency();
+        let x: Vec<f32> = (0..48_000 * 2).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+        let mut out = Vec::new();
+        p.set_bypass(true);
+        for c in x.chunks(960) {
+            p.push_device(c);
+            p.run(|b| out.extend_from_slice(b));
+        }
+        // Fully bypassed after the fade: the input, delayed by the chain's
+        // latency plus the input resampler's two samples.
+        let d = lat + 2;
+        for i in (48_000..out.len()).step_by(101) {
+            assert!((out[i] - x[i - d]).abs() < 1e-6, "{i}");
+        }
+        // Back to processed, without a jump.
+        p.set_bypass(false);
+        let mut more = Vec::new();
+        p.push_device(&x[..4800]);
+        p.run(|b| more.extend_from_slice(b));
+        let jump = more.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(jump < 0.1, "{jump}");
     }
 
     #[test]

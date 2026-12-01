@@ -345,6 +345,29 @@ impl LibraryUi {
 
     /// Draws the window. `recording`: a recording is in progress (so
     /// unfinished files may be live, not crashed).
+    /// Keeps scans and loads moving while the window is shut.
+    pub fn background(&mut self, root: &Path) {
+        self.poll(root);
+    }
+
+    /// The window's contents, for a host that provides the window (an OS
+    /// window in Seventy3 Lite). Call `background` every frame too, and
+    /// `closed` once when the window shuts.
+    pub fn ui(&mut self, ui: &mut Ui, root: &Path, audio: &AudioStatus, recording: bool) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.contents(ui, root, audio, recording, &mut actions);
+        if self.scan_rx.is_some() || self.load_rx.is_some() || self.suggest_rx.is_some() || audio.playing.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+        actions
+    }
+
+    /// Saves pending changes and stops playback, when the window shuts.
+    pub fn closed(&mut self, audio: &AudioStatus) -> Vec<Action> {
+        self.flush_edit();
+        if audio.playing.is_some() { vec![Action::StopPlayback] } else { Vec::new() }
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, root: &Path, audio: &AudioStatus, recording: bool) -> Vec<Action> {
         self.poll(root);
         let mut actions = Vec::new();

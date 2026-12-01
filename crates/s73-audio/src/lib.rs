@@ -5,5 +5,5 @@
 pub mod engine;
 pub mod pipeline;
 
-pub use engine::{AudioEngine, AudioSettings, AudioStatus, DeviceInfo, DeviceList, RecordingSettings};
-pub use pipeline::{PlayRequest, PlayStatus, PrerollRequest, RecResult, RecStatus, RecordRequest};
+pub use engine::{AudioEngine, AudioSettings, AudioStatus, DeviceInfo, DeviceList, NO_INPUT, RecordingSettings};
+pub use pipeline::{MonitorTap, PlayRequest, PlayStatus, PrerollRequest, RecResult, RecStatus, RecordRequest};

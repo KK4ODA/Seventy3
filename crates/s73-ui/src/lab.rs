@@ -456,6 +456,29 @@ impl LabUi {
         actions
     }
 
+    /// Results of background renders; call every frame.
+    pub fn background(&mut self, audio: &AudioStatus) -> Vec<Action> {
+        self.poll(audio)
+    }
+
+    /// The window's contents, for a host that provides the window. Call
+    /// `background` every frame too, and `closed` once when it shuts.
+    pub fn ui(&mut self, ui: &mut Ui, audio: &AudioStatus, profiles: &[Stored], profiles_dir: &Path) -> Vec<Action> {
+        let mut actions = Vec::new();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.contents(ui, audio, profiles, profiles_dir, &mut actions);
+        });
+        if self.variants.iter().any(|v| v.busy) || self.playing {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+        actions
+    }
+
+    /// Stops the loop when the window shuts.
+    pub fn closed(&mut self) -> Vec<Action> {
+        if std::mem::take(&mut self.playing) { vec![Action::Stop] } else { Vec::new() }
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,

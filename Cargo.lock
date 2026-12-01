@@ -3604,6 +3604,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "s73-app"
+version = "0.2.5"
+dependencies = [
+ "base64",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "s73-audio"
 version = "0.2.5"
 dependencies = [
@@ -3832,18 +3846,16 @@ dependencies = [
 name = "seventy3"
 version = "0.2.5"
 dependencies = [
- "base64",
  "directories",
- "ed25519-dalek",
  "eframe",
  "egui",
  "egui_extras",
  "embed-resource",
- "getrandom 0.4.3",
  "log",
  "png",
  "rtl-sdr-rs",
  "rustfft",
+ "s73-app",
  "s73-audio",
  "s73-dsp",
  "s73-eval",
@@ -3851,7 +3863,28 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
- "sha2",
+ "ureq",
+]
+
+[[package]]
+name = "seventy3-lite"
+version = "0.2.5"
+dependencies = [
+ "directories",
+ "eframe",
+ "egui",
+ "embed-resource",
+ "log",
+ "png",
+ "rustfft",
+ "s73-app",
+ "s73-audio",
+ "s73-dsp",
+ "s73-eval",
+ "s73-ui",
+ "serde",
+ "serde_json",
+ "serialport",
  "ureq",
 ]
 

@@ -14,7 +14,7 @@ default-run = "seventy3"
 [dependencies]
 # UI. wgpu (Direct3D 12 on Windows) is the default renderer; glow (OpenGL) is
 # compiled in as a fallback for machines whose graphics driver rejects wgpu.
-eframe = { version = "0.37", features = ["glow"] }
+eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 # Pure-Rust RTL-SDR driver (talks to WinUSB directly; no librtlsdr DLL to ship).
@@ -29,11 +29,8 @@ serde_json.workspace = true
 directories = "6"
 log.workspace = true
 png = "0.18"
-# Updates: releases carry an Ed25519-signed manifest of SHA-256 hashes.
-ed25519-dalek = "3"
-sha2 = "0.11"
-base64 = "0.23"
-getrandom = "0.4"
+# Signed self-updates and logging (shared with Seventy3 Lite).
+s73-app.workspace = true
 # Receive audio: the shared DSP engine and live audio I/O.
 s73-dsp.workspace = true
 s73-audio.workspace = true

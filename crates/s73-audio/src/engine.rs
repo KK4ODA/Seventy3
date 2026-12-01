@@ -95,6 +95,10 @@ pub struct AudioSettings {
     pub defaults_rev: u32,
 }
 
+/// `input_device` value for no input: only the output opens (to play WAV
+/// files through the chain).
+pub const NO_INPUT: &str = "(none)";
+
 /// Bump when a default changes in a way saved settings should pick up.
 const DEFAULTS_REV: u32 = 2;
 
@@ -305,6 +309,9 @@ enum Ctl {
     StopRecording,
     SavePreroll(Box<PrerollRequest>),
     Play(Box<PlayRequest>),
+    /// Sends the last seconds of input (the pre-roll) back.
+    Snapshot(mpsc::Sender<Vec<f32>>),
+    Monitor(Option<crate::pipeline::MonitorTap>),
     PlayTrack(usize),
     ReplaceTrack(usize, Arc<Vec<f32>>),
     StopPlayback,
@@ -313,6 +320,8 @@ enum Ctl {
 
 struct Shared {
     muted: AtomicBool,
+    bypass: AtomicBool,
+    monitor: Mutex<Vec<f32>>,
     status: Mutex<AudioStatus>,
 }
 
@@ -326,7 +335,12 @@ pub struct AudioEngine {
 impl AudioEngine {
     pub fn start(settings: AudioSettings) -> AudioEngine {
         let (ctl, rx) = mpsc::channel();
-        let shared = Arc::new(Shared { muted: AtomicBool::new(false), status: Mutex::new(AudioStatus::default()) });
+        let shared = Arc::new(Shared {
+            muted: AtomicBool::new(false),
+            bypass: AtomicBool::new(false),
+            monitor: Mutex::new(Vec::new()),
+            status: Mutex::new(AudioStatus::default()),
+        });
         let sh = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("audio".into())
@@ -386,6 +400,30 @@ impl AudioEngine {
         self.shared.muted.store(muted, Ordering::Relaxed);
     }
 
+    /// Plays the input unprocessed (in step with the processed audio, so
+    /// switching is instant and smooth). The chain keeps running.
+    pub fn set_bypass(&self, on: bool) {
+        self.shared.bypass.store(on, Ordering::Relaxed);
+    }
+
+    /// Starts (or stops) collecting audio for a live spectrum.
+    pub fn set_monitor(&self, tap: Option<crate::pipeline::MonitorTap>) {
+        self.send(Ctl::Monitor(tap));
+    }
+
+    /// Monitor audio (48 kHz mono) since the last call.
+    pub fn take_monitor(&self) -> Vec<f32> {
+        self.shared.monitor.lock().map(|mut m| std::mem::take(&mut *m)).unwrap_or_default()
+    }
+
+    /// The last seconds of input (up to the pre-roll length), oldest first;
+    /// it keeps listening while a file plays. Waits up to a second.
+    pub fn snapshot_input(&self) -> Option<Vec<f32>> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Ctl::Snapshot(tx));
+        rx.recv_timeout(Duration::from_secs(1)).ok()
+    }
+
     pub fn status(&self) -> AudioStatus {
         self.shared.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
@@ -406,9 +444,10 @@ impl Drop for AudioEngine {
 const OUT_TARGET_S: f64 = 0.06;
 
 struct Streams {
-    _input: cpal::Stream,
+    _input: Option<cpal::Stream>,
     _output: cpal::Stream,
-    in_cons: HeapCons<f32>,
+    /// None when there is no input (NO_INPUT).
+    in_cons: Option<HeapCons<f32>>,
     out_prod: HeapProd<f32>,
     in_rate: u32,
     in_channels: u16,
@@ -519,6 +558,10 @@ impl AudioThread {
                         self.player = Some(Player::new(*r));
                     }
                     Ok(Ctl::StopPlayback) => self.stop_playback(),
+                    Ok(Ctl::Snapshot(tx)) => {
+                        let _ = tx.send(self.pipe.preroll_snapshot());
+                    }
+                    Ok(Ctl::Monitor(tap)) => self.pipe.set_monitor(tap),
                     Ok(Ctl::PlayTrack(t)) => {
                         if let Some(p) = self.player.as_mut() {
                             p.switch(t);
@@ -652,9 +695,19 @@ impl AudioThread {
         let Some(st) = self.streams.as_mut() else { return };
         let muted = self.shared.muted.load(Ordering::Relaxed);
         let target_gain = if muted { 0.0 } else { volume_gain(self.settings.volume) };
+        self.pipe.set_bypass(self.shared.bypass.load(Ordering::Relaxed));
         if let Some(player) = self.player.as_mut() {
-            // The sound card's input is discarded while a file plays.
-            while st.in_cons.pop_slice(&mut self.scratch) > 0 {}
+            // While a file plays, the sound card's input only goes to the
+            // pre-roll (the loopback test listens there).
+            if let Some(cons) = st.in_cons.as_mut() {
+                loop {
+                    let n = cons.pop_slice(&mut self.scratch);
+                    if n == 0 {
+                        break;
+                    }
+                    self.pipe.capture(&self.scratch[..n]);
+                }
+            }
             let target = (OUT_TARGET_S * f64::from(st.out_rate)) as usize;
             let mut block = [0.0f32; BLOCK];
             let mut more = true;
@@ -667,9 +720,9 @@ impl AudioThread {
                 self.player = None;
                 self.pipe.reset_chain();
             }
-        } else {
+        } else if let Some(cons) = st.in_cons.as_mut() {
             loop {
-                let n = st.in_cons.pop_slice(&mut self.scratch);
+                let n = cons.pop_slice(&mut self.scratch);
                 if n == 0 {
                     break;
                 }
@@ -681,6 +734,13 @@ impl AudioThread {
 
         if let Some(r) = self.pipe.take_result() {
             self.last_rec = Some(r);
+        }
+        let mon = self.pipe.take_monitor();
+        if !mon.is_empty()
+            && let Ok(mut m) = self.shared.monitor.lock()
+            && m.len() < RATE as usize
+        {
+            m.extend_from_slice(&mon);
         }
         let since = self.stats_at.elapsed();
         if since >= Duration::from_millis(100) {
@@ -720,16 +780,28 @@ fn find_device(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Devic
 fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> Result<Streams, String> {
     let host = cpal::default_host();
     let list = list_devices();
-    let in_name = pick_input(&settings.input_device, &list.inputs)?;
+    let no_input = settings.input_device == NO_INPUT;
+    let in_name = if no_input { NO_INPUT.to_string() } else { pick_input(&settings.input_device, &list.inputs)? };
     let default_out = host.default_output_device().and_then(|d| info(&d)).map(|d| d.name);
     let out_name = pick_output(&settings.output_device, default_out.as_deref(), &list.outputs)?;
-    let in_dev = find_device(&host, &in_name, true).ok_or_else(|| format!("Input \"{in_name}\" vanished"))?;
-    let out_dev = find_device(&host, &out_name, false).ok_or_else(|| format!("Output \"{out_name}\" vanished"))?;
-    let in_cfg = in_dev.default_input_config().map_err(|e| format!("{in_name}: {e}"))?;
+    let in_dev = if no_input {
+        None
+    } else {
+        Some(
+            find_device(&host, &in_name, true)
+                .ok_or_else(|| format!("Input \"{in_name}\" not found; waiting for it"))?,
+        )
+    };
+    let out_dev = find_device(&host, &out_name, false)
+        .ok_or_else(|| format!("Output \"{out_name}\" not found; waiting for it"))?;
+    let in_cfg = match &in_dev {
+        Some(d) => Some(d.default_input_config().map_err(|e| format!("{in_name}: {e}"))?),
+        None => None,
+    };
     let out_cfg = out_dev.default_output_config().map_err(|e| format!("{out_name}: {e}"))?;
-    let in_rate = in_cfg.sample_rate();
-    let in_channels = in_cfg.channels();
-    let in_format = in_cfg.sample_format().to_string();
+    let in_rate = in_cfg.as_ref().map_or(RATE, |c| c.sample_rate());
+    let in_channels = in_cfg.as_ref().map_or(1, |c| c.channels());
+    let in_format = in_cfg.as_ref().map_or("none".to_string(), |c| c.sample_format().to_string());
     let out_rate = out_cfg.sample_rate();
 
     let failed = Arc::new(AtomicBool::new(false));
@@ -738,11 +810,17 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
 
     // Half a second each way: plenty for any stall we'd want to ride out.
     // Each attempt gets fresh buffers: a failed attempt consumes its half.
-    let make_input = |sc: cpal::StreamConfig| {
-        let (prod, cons) = HeapRb::<f32>::new(in_rate as usize * usize::from(in_channels.max(1)) / 2).split();
-        build_input(&in_dev, &in_cfg, sc, prod, audio_thread.clone(), Arc::clone(&failed)).map(|s| (s, cons))
+    let (input, in_cons) = match (&in_dev, &in_cfg) {
+        (Some(dev), Some(cfg)) => {
+            let make_input = |sc: cpal::StreamConfig| {
+                let (prod, cons) = HeapRb::<f32>::new(in_rate as usize * usize::from(in_channels.max(1)) / 2).split();
+                build_input(dev, cfg, sc, prod, audio_thread.clone(), Arc::clone(&failed)).map(|s| (s, cons))
+            };
+            let (s, c) = with_fallback(cfg, make_input).map_err(|e| format!("{in_name}: {e}"))?;
+            (Some(s), Some(c))
+        }
+        _ => (None, None),
     };
-    let (input, in_cons) = with_fallback(&in_cfg, make_input).map_err(|e| format!("{in_name}: {e}"))?;
     let prime = (OUT_TARGET_S * 0.5 * f64::from(out_rate)) as usize;
     let make_output = |sc: cpal::StreamConfig| {
         let (prod, cons) = HeapRb::<f32>::new(out_rate as usize / 2).split();
@@ -759,7 +837,9 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
         .map(|s| (s, prod))
     };
     let (output, out_prod) = with_fallback(&out_cfg, make_output).map_err(|e| format!("{out_name}: {e}"))?;
-    input.play().map_err(|e| format!("{in_name}: {e}"))?;
+    if let Some(i) = &input {
+        i.play().map_err(|e| format!("{in_name}: {e}"))?;
+    }
     output.play().map_err(|e| format!("{out_name}: {e}"))?;
     Ok(Streams {
         _input: input,

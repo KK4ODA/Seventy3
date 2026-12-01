@@ -30,7 +30,7 @@ pub trait Transport: Send {
 pub type Opener = Box<dyn FnMut() -> io::Result<Box<dyn Transport>> + Send>;
 
 /// Called whenever the rig state changes, to wake the UI.
-pub type Notify = Arc<dyn Fn() + Send + Sync>;
+pub use s73_app::Notify;
 
 #[derive(Debug, Clone)]
 pub struct RigOptions {

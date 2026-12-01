@@ -96,6 +96,29 @@ impl ProfilesUi {
         }
     }
 
+    /// The window's contents, for a host that provides the window.
+    pub fn ui(&mut self, ui: &mut Ui, dir: &Path, audio: &mut AudioSettings, band: Option<&str>, mode: Option<&str>) {
+        self.prepare(dir, audio);
+        self.contents(ui, dir, audio, band, mode);
+    }
+
+    fn prepare(&mut self, dir: &Path, audio: &AudioSettings) {
+        if !self.loaded {
+            self.reload(dir);
+        }
+        if self.selected.is_none() {
+            self.selected = self
+                .list
+                .iter()
+                .find(|s| s.profile.id == audio.profile)
+                .or_else(|| self.list.iter().find(|s| !s.is_factory()))
+                .map(|s| s.profile.id.clone());
+        }
+        if self.message.as_ref().is_some_and(|m| m.2.elapsed() > Duration::from_secs(8)) {
+            self.message = None;
+        }
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,

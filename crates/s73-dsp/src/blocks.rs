@@ -376,10 +376,170 @@ impl Resampler {
     }
 }
 
+/// Windowed-sinc resampler for sound cards that don't run at 48 kHz: flat
+/// to 0.45 of the lower rate and anti-aliased when going down (a 96 kHz
+/// card's ultrasonic noise doesn't fold into the audio). Output sample k is
+/// the input at time k x step (no signal delay); `delay()` input samples are
+/// held back until the samples after them arrive.
+pub struct SincResampler {
+    step: f64,
+    /// Next output's position, in input samples since the start.
+    t: f64,
+    /// Input samples dropped from the front of `hist` so far.
+    base: u64,
+    hist: Vec<f32>,
+    /// Half-width of the kernel, input samples.
+    half: usize,
+    /// Kernel sampled every 1/RES input samples over [-half, half].
+    table: Vec<f32>,
+}
+
+const SINC_RES: usize = 64;
+
+impl SincResampler {
+    pub fn new(in_rate: f64, out_rate: f64) -> Self {
+        let ratio = (out_rate / in_rate).min(1.0);
+        // Cut-off as a fraction of the input rate, a little under the lower
+        // Nyquist; the kernel widens when decimating.
+        let fc = 0.5 * ratio * 0.92;
+        let half = (16.0 / ratio).ceil() as usize;
+        let n = 2 * half * SINC_RES + 1;
+        let table: Vec<f32> = (0..n)
+            .map(|i| {
+                let tau = i as f64 / SINC_RES as f64 - half as f64;
+                let x = 2.0 * fc * tau;
+                let sinc =
+                    if x.abs() < 1e-12 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+                // Blackman window over [-half, half].
+                let u = (tau / half as f64 + 1.0) / 2.0;
+                let w =
+                    0.42 - 0.5 * (2.0 * std::f64::consts::PI * u).cos() + 0.08 * (4.0 * std::f64::consts::PI * u).cos();
+                (2.0 * fc * sinc * w) as f32
+            })
+            .collect();
+        SincResampler { step: in_rate / out_rate, t: half as f64, base: 0, hist: vec![0.0; half], half, table }
+    }
+
+    /// Input samples taken in but not yet reflected in the output.
+    pub fn delay(&self) -> usize {
+        self.half
+    }
+
+    fn kernel(&self, tau: f64) -> f32 {
+        let p = (tau + self.half as f64) * SINC_RES as f64;
+        let i = p.floor();
+        let f = (p - i) as f32;
+        let i = i as usize;
+        match (self.table.get(i), self.table.get(i + 1)) {
+            (Some(a), Some(b)) => a + (b - a) * f,
+            (Some(a), None) => *a,
+            _ => 0.0,
+        }
+    }
+
+    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        self.hist.extend_from_slice(input);
+        let end = self.base + self.hist.len() as u64;
+        while self.t + (self.half as f64) < end as f64 {
+            let c = self.t.floor() as i64;
+            let mut acc = 0.0f32;
+            for n in (c - self.half as i64 + 1)..=(c + self.half as i64) {
+                let idx = n - self.base as i64;
+                if idx >= 0
+                    && let Some(&x) = self.hist.get(idx as usize)
+                {
+                    acc += x * self.kernel(self.t - n as f64);
+                }
+            }
+            out.push(acc);
+            self.t += self.step;
+        }
+        // Keep what the next outputs still need.
+        let keep_from = (self.t.floor() as i64 - self.half as i64).max(self.base as i64) as u64;
+        let drop = (keep_from - self.base) as usize;
+        if drop > 0 {
+            self.hist.drain(..drop.min(self.hist.len()));
+            self.base += drop as u64;
+        }
+    }
+}
+
+/// The input resampler: an exact copy (two samples late) when the card runs
+/// at 48 kHz, which keeps 0.2.5's sound and recordings bit-identical;
+/// windowed-sinc otherwise.
+pub enum InputResampler {
+    Same(Resampler),
+    Sinc(SincResampler),
+}
+
+impl InputResampler {
+    pub fn new(in_rate: f64, out_rate: f64) -> Self {
+        if (in_rate - out_rate).abs() < 1e-9 {
+            InputResampler::Same(Resampler::new(in_rate, out_rate))
+        } else {
+            InputResampler::Sinc(SincResampler::new(in_rate, out_rate))
+        }
+    }
+
+    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        match self {
+            InputResampler::Same(r) => r.process(input, out),
+            InputResampler::Sinc(r) => r.process(input, out),
+        }
+    }
+
+    /// Input samples taken in but not yet reflected in the output.
+    pub fn delay(&self) -> usize {
+        match self {
+            InputResampler::Same(_) => 2,
+            InputResampler::Sinc(r) => r.delay(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_signals::{power, tone};
+
+    fn sine(f: f64, fs: f64, n: usize) -> Vec<f32> {
+        (0..n).map(|i| (2.0 * std::f64::consts::PI * f * i as f64 / fs).sin() as f32 * 0.5).collect()
+    }
+
+    fn resample(x: &[f32], from: f64, to: f64) -> (Vec<f32>, usize) {
+        let mut r = SincResampler::new(from, to);
+        let mut out = Vec::new();
+        for c in x.chunks(441) {
+            r.process(c, &mut out);
+        }
+        (out, r.delay())
+    }
+
+    #[test]
+    fn sinc_resampler_is_flat_aligned_and_anti_aliased() {
+        // 44.1 kHz -> 48 kHz: a 1 kHz tone keeps its level and its timing
+        // (output k is the input at k / 48 kHz); the last `delay` input
+        // samples are still held back.
+        let (y, d) = resample(&sine(1000.0, 44_100.0, 44_100), 44_100.0, 48_000.0);
+        assert!((y.len() as f64 - (44_100 - d) as f64 * 48_000.0 / 44_100.0).abs() < 2.0, "{}", y.len());
+        let skip = 2000;
+        let shift = 0.0;
+        for i in (skip..y.len() - skip).step_by(97) {
+            let want = 0.5 * (2.0 * std::f64::consts::PI * 1000.0 * (i as f64 - shift) / 48_000.0).sin();
+            assert!((f64::from(y[i]) - want).abs() < 0.003, "{i}: {} vs {want}", y[i]);
+        }
+        // 96 kHz -> 48 kHz: 3 kHz passes, 30 kHz (which would fold to 18 kHz)
+        // and 46 kHz (to 2 kHz) are gone.
+        let level = |f: f64| {
+            let (y, _) = resample(&sine(f, 96_000.0, 96_000), 96_000.0, 48_000.0);
+            let p: f64 =
+                y[4000..y.len() - 4000].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / (y.len() - 8000) as f64;
+            10.0 * (p / 0.125).log10()
+        };
+        assert!(level(3000.0).abs() < 0.1, "{}", level(3000.0));
+        assert!(level(30_000.0) < -60.0, "{}", level(30_000.0));
+        assert!(level(46_000.0) < -60.0, "{}", level(46_000.0));
+    }
 
     #[test]
     fn band_pass_passes_voice_band_and_cuts_outside() {

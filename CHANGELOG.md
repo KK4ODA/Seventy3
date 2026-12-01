@@ -8,6 +8,17 @@ manifest, so it is what the in-app "What's new" shows.
 
 ### Added
 
+- **Seventy3 Lite** (`docs/lite.md`): the noise reduction, recording,
+  library, profiles and Audio Lab for any radio's receive audio (a USB sound
+  card, the radio's own USB audio, a line input, or a WAV file), on
+  Windows, Linux (AppImage) and macOS (Apple silicon and Intel). A compact
+  window with input and output meters, the noise reducers with a depth
+  control, a big bypass (or hold Space) that plays the unprocessed audio in
+  step with the processed, REC and Last min, a live spectrogram; optional
+  read-only CAT (Kenwood/Elecraft serial, Hamlib rigctld, flrig) for
+  recording details and profiles by band and mode; a loopback test that
+  finds the output feeding back into the input; signed updates.
+- `s73` for Linux and macOS as well as Windows.
 - **Recording.** REC in the toolbar records the receive audio into a library
   (Documents\Seventy3\Recordings): *paired* (the audio before and after noise
   reduction, sample-aligned, the default), *raw* (the sound card's own
@@ -71,9 +82,14 @@ manifest, so it is what the in-app "What's new" shows.
 
 ### Changed
 
-- The code is now a workspace of shared crates (DSP, audio, offline tooling)
-  and programs (Seventy3, `s73`), the groundwork for Seventy3 Lite.
-  Processing is unchanged.
+- The code is now a workspace of shared crates (DSP, audio, offline tooling,
+  shared windows, updates) and programs (Seventy3, Seventy3 Lite, `s73`).
+  Processing is unchanged at 48 kHz.
+- Sound cards that don't run at 48 kHz are converted with a windowed-sinc
+  resampler (flat to 0.45 of the lower rate, aliases below -60 dB) in place
+  of the cubic one; 48 kHz cards are untouched.
+- The log keeps messages from all of Seventy3's parts (recording, the
+  library, the engine), not only the app's.
 
 ## [0.2.5] - 2026-12-01
 

@@ -67,7 +67,7 @@ fn main() -> eframe::Result {
         // the COM port and the RTL-SDR (both are retried anyway).
         std::thread::sleep(Duration::from_secs(1));
     }
-    seventy3::logging::init();
+    seventy3::logging::init(seventy3::config::project_dirs().map(|d| d.data_local_dir().join("seventy3.log")));
     log::info!("Seventy3 {} starting", env!("CARGO_PKG_VERSION"));
     let settings = Settings::load();
 

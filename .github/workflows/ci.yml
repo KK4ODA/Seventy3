@@ -49,5 +49,41 @@ jobs:
           name: seventy3-windows-x64
           path: |
             target/release/seventy3.exe
+            target/release/seventy3-lite.exe
             target/release/s73.exe
+          if-no-files-found: error
+
+  # Seventy3 Lite and s73 for Linux, packaged as the release does. Built on
+  # the oldest supported Ubuntu so the AppImage runs on older systems too.
+  linux:
+    name: Linux package (Lite)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --release --locked -p seventy3-lite -p s73-cli
+      - run: tools/package/appimage.sh dist
+      - run: cp target/release/s73 dist/s73-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seventy3-lite-linux-x86_64
+          path: dist/
+          if-no-files-found: error
+
+  macos:
+    name: macOS package (Lite)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p s73-dsp -p s73-audio -p s73-eval -p seventy3-lite
+      - run: tools/package/macos-app.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seventy3-lite-macos
+          path: dist/
           if-no-files-found: error
