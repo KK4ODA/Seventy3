@@ -54,10 +54,10 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 
 # What to say about this version's testing status. Update for each release.
 STATUS_NOTE = (
-    f"<b>Version {VERSION}</b> adds the radio's audio through the computer's speakers, with noise reduction, "
-    "plus a Tune button and calibration for every mode. It has been used on a real TS-480 with a DigiRig; "
-    "updates 0.2.1 to 0.2.5 fixed faults found there and tuned NR2 and NR4 on real 80 m audio, so use 0.2.5 or "
-    "later. If anything on your station doesn't match this guide, please report it (see the last page)."
+    f"<b>Version {VERSION}</b> adds recording (REC and the Library), noise reduction profiles, the Audio Lab "
+    "and tools for tuning noise reduction on your own recordings; this guide covers getting on the air, which "
+    "is unchanged since 0.2.5. The new parts have run on simulated hardware, not yet on a real station. If "
+    "anything on your station doesn't match this guide, please report it (see the last page)."
 )
 
 

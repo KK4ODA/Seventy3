@@ -67,11 +67,13 @@ see [`docs/lite.md`](docs/lite.md).
 
 ## Status
 
-Version 0.2.0. Version 0.1 has been used on a real TS-480 with an RTL-SDR on
-the IF tap; this release adds what that showed was missing. Everything works
-against the built-in TS-480 simulator and synthetic IF and is covered by
-automated tests. The audio path has been run end to end on simulated sound
-cards, **but not yet with a DigiRig on Windows**.
+Version 0.3.0. The panadapter, CAT control and receive audio have been used
+on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
+the recording library, measuring and tuning noise reduction (`s73`), the
+Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.
+These are covered by automated tests and have run on simulated sound cards
+and the built-in simulator, **but not yet on real hardware**: reports of
+how they behave with real radios and sound cards are welcome.
 
 ## Hardware
 
