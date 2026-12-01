@@ -9,6 +9,7 @@ pub mod metrics;
 pub mod mix;
 pub mod objective;
 pub mod optimise;
+pub mod package;
 pub mod profile_store;
 pub mod recording;
 pub mod report;

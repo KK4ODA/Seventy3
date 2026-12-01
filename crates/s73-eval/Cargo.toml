@@ -13,6 +13,7 @@ s73-dsp.workspace = true
 serde.workspace = true
 hound.workspace = true
 rustfft.workspace = true
+sha2 = "0.11"
 fs4.workspace = true
 serde_json.workspace = true
 log.workspace = true

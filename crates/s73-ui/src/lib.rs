@@ -1,10 +1,11 @@
 //! Windows shared by Seventy3 and Seventy3 Lite: the look, the recording
-//! library, the NR profile manager and the Audio Lab.
+//! library, the NR profile manager, the Audio Lab and the tuning wizard.
 
 pub mod lab;
 pub mod library;
 pub mod profiles;
 pub mod theme;
+pub mod tune;
 
 /// Shows `contents` in a window of its own (a separate OS window where the
 /// platform allows, otherwise a window inside the main one). Sets `open` to

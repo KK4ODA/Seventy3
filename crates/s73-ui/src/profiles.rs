@@ -30,6 +30,10 @@ pub struct ProfilesUi {
     message: Option<(String, Color32, Instant)>,
     confirm_delete: bool,
     show_history: bool,
+    /// The settings before the last "Use", for Undo.
+    undo: Option<(String, s73_dsp::chain::DspSettings)>,
+    /// The user asked for the tuning wizard (the host opens it).
+    pub tune_requested: bool,
 }
 
 /// Applies a profile's settings.
@@ -163,6 +167,13 @@ impl ProfilesUi {
                 ui.label(RichText::new(format!("now {b} {m}")).small().color(theme::TEXT_DIM));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Tune with your recordings…")
+                    .on_hover_text("Find better settings on your own recordings, here or with an AI coding agent")
+                    .clicked()
+                {
+                    self.tune_requested = true;
+                }
                 if ui.small_button("Open folder").clicked() {
                     let _ = std::fs::create_dir_all(dir);
                     s73_eval::recording::reveal(dir);
@@ -300,8 +311,14 @@ impl ProfilesUi {
             if let Some(o) = g("objective") {
                 t.push_str(&format!(" for \"{o}\""));
             }
+            if let Some(m) = g("method") {
+                t.push_str(&format!(" ({m})"));
+            }
             if let Some(v) = p.get("check").and_then(|c| c.get("verdict")).and_then(|v| v.as_str()) {
                 t.push_str(&format!("; on held-out audio: {v}"));
+            }
+            if let Some(f) = p.get("dataset").and_then(|d| d.get("fingerprint")).and_then(|v| v.as_str()) {
+                t.push_str(&format!("; dataset {f}"));
             }
             ui.label(RichText::new(t).small().color(theme::TEXT_DIM));
         }
@@ -309,8 +326,17 @@ impl ProfilesUi {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button(RichText::new("Use").strong()).clicked() {
+                self.undo = Some((audio.profile.clone(), audio.dsp.clone()));
                 apply(audio, &s);
                 self.say(format!("Using {}", s.profile.name), theme::OK);
+            }
+            if let Some((id, dsp)) = self.undo.clone()
+                && ui.button("Undo").on_hover_text("Put back the settings in use before").clicked()
+            {
+                audio.profile = id;
+                audio.dsp = dsp;
+                self.undo = None;
+                self.say("Previous settings restored", theme::TEXT);
             }
             if !factory {
                 let same = Params::from_settings(&audio.dsp) == s.params;

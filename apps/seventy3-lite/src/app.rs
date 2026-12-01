@@ -19,7 +19,7 @@ use s73_audio::{
 use s73_dsp::chain::NrMode;
 use s73_eval::recording::{self, AppInfo, Kind, Recording, RigSnapshot};
 use s73_eval::time::Utc;
-use s73_ui::{lab, library, os_window, profiles, theme};
+use s73_ui::{lab, library, os_window, profiles, theme, tune};
 
 use crate::cat::{Cat, CatSettings, band_of};
 use crate::config::Settings;
@@ -184,6 +184,7 @@ pub struct LiteApp {
     profiles: profiles::ProfilesUi,
     lab: lab::LabUi,
     lab_was_open: bool,
+    tune: tune::TuneUi,
     settings_open: bool,
     tab: Tab,
     devices: Option<DeviceList>,
@@ -285,6 +286,7 @@ impl LiteApp {
             profiles,
             lab: lab::LabUi::default(),
             lab_was_open: false,
+            tune: tune::TuneUi::default(),
             settings_open,
             tab: Tab::default(),
             devices: None,
@@ -1265,6 +1267,14 @@ impl eframe::App for LiteApp {
             self.profiles.ui(ui, &pdir, &mut self.settings.audio, band, info.mode.as_deref())
         });
         self.profiles.open = prof_open;
+        if std::mem::take(&mut self.profiles.tune_requested) {
+            self.tune.open_on(&root);
+        }
+        let mut tune_open = self.tune.open;
+        os_window(&ctx, "lite_tune", "Tune noise reduction", [720.0, 680.0], &mut tune_open, |ui| {
+            self.tune.ui(ui, &root, &list, &pdir)
+        });
+        self.tune.open = tune_open;
         if self.settings_open {
             self.settings_window(&ctx, &status);
         }

@@ -36,6 +36,9 @@ USAGE:
            [--jobs N] [--seed N] [--report report.md]
   s73 optimise --dataset <...> --start <profile> --out <dir> [--objective balanced] [--budget 120]
                [--seed 7] [--jobs N] [--params a,b] [--max-params 6] [--compare <profile>]...
+  s73 package --dataset <...> --start <profile> --out <dir> [--objective balanced]
+              [--max-latency-ms 120] [--modes LSB,USB] [--bands 80m] [--station station.json]
+              [--location none|grid4|grid6] [--callsign] [--copy]
   s73 metrics --ref <clean.wav> --out <processed.wav> [--in <noisy.wav>] [--from <s>] [--to <s>]
   s73 recording list [--dir <library>]
   s73 recording import [--dir <library>] <file.wav>...
@@ -84,6 +87,7 @@ fn main() -> ExitCode {
         ["mix", rest @ ..] => mix_cmd(rest),
         ["eval", rest @ ..] => eval_cmd(rest),
         ["optimise" | "optimize", rest @ ..] => optimise_cmd(rest),
+        ["package", rest @ ..] => package_cmd(rest),
         ["help"] | ["--help"] | ["-h"] | [] => {
             println!("{USAGE}");
             Ok(())
@@ -389,6 +393,55 @@ fn optimise_cmd(args: &[&str]) -> Result<(), String> {
                 Some(_) => "keep the start",
                 None => "unchecked: no checking set",
             },
+        }))
+        .unwrap()
+    );
+    Ok(())
+}
+
+/// An optimisation package for an AI coding agent (docs/design, section 8).
+fn package_cmd(args: &[&str]) -> Result<(), String> {
+    use s73_eval::objective::Objective;
+    use s73_eval::package::{self, Location, PackageConfig};
+    let path = opt(args, "--dataset")?.ok_or("--dataset is needed")?;
+    let start = load(&opt(args, "--start")?.ok_or("--start is needed")?)?;
+    let out = PathBuf::from(opt(args, "--out")?.ok_or("--out is needed")?);
+    let list = |name: &str| -> Result<Option<Vec<String>>, String> {
+        Ok(opt(args, name)?.map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()))
+    };
+    let mut cfg = PackageConfig {
+        max_latency_ms: num_opt(args, "--max-latency-ms", 120.0)?,
+        include_callsign: flag(args, "--callsign"),
+        link: !flag(args, "--copy"),
+        seed: num_opt(args, "--seed", 7)?,
+        ..PackageConfig::default()
+    };
+    if let Some(o) = opt(args, "--objective")? {
+        cfg.objective = Objective::parse(&o).ok_or_else(|| format!("unknown objective {o}"))?;
+    }
+    if let Some(m) = list("--modes")? {
+        cfg.modes = m;
+    }
+    if let Some(b) = list("--bands")? {
+        cfg.bands = b;
+    }
+    cfg.location = match opt(args, "--location")?.as_deref() {
+        None | Some("grid4") => Location::Grid4,
+        Some("grid6") => Location::Grid6,
+        Some("none") => Location::None,
+        Some(o) => return Err(format!("--location: unknown {o}")),
+    };
+    let station = match opt(args, "--station")? {
+        Some(p) => serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?)
+            .map_err(|e| format!("{p}: {e}"))?,
+        None => recording::load_station(&recording::default_recordings_dir()),
+    };
+    let m = package::build(Path::new(&path), &start.profile, &station, &cfg, &out)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "package": out, "prompt": out.join("PROMPT.md"), "items": m.items.len(),
+            "fingerprint": m.fingerprint, "readiness": m.readiness,
         }))
         .unwrap()
     );

@@ -4,7 +4,7 @@ pub mod palette;
 pub mod panadapter;
 pub mod settings;
 pub mod spots;
-pub use s73_ui::{lab, library, profiles, theme};
+pub use s73_ui::{lab, library, profiles, theme, tune};
 pub mod vfo;
 pub mod waterfall;
 
@@ -56,6 +56,8 @@ pub struct LaunchOptions {
     pub open_profiles: bool,
     /// Open the newest recording in the Audio Lab at start.
     pub open_lab: bool,
+    /// Open the tuning wizard at start.
+    pub open_tune: bool,
     /// Options to pass on when restarting after an update.
     pub passthrough_args: Vec<String>,
     /// This run was started by an update; say so.
@@ -168,6 +170,7 @@ pub struct App {
     iq_merge: Option<IqMerge>,
     profiles: profiles::ProfilesUi,
     lab: lab::LabUi,
+    tuning: tune::TuneUi,
     /// Band and mode the automatic profile choice last saw.
     auto_profile_seen: Option<(Option<String>, Option<String>)>,
 }
@@ -393,6 +396,7 @@ impl App {
             },
             auto_profile_seen: None,
             lab: lab::LabUi::default(),
+            tuning: tune::TuneUi::default(),
         }
     }
 
@@ -2006,6 +2010,10 @@ impl eframe::App for App {
             let dir = s73_eval::profile_store::default_dir();
             let list = self.profiles.list(&dir).to_vec();
             lab_actions.extend(self.lab.show(&ctx, &audio_status, &list, &dir));
+            if std::mem::take(&mut self.profiles.tune_requested) || std::mem::take(&mut self.launch.open_tune) {
+                self.tuning.open_on(&root);
+            }
+            self.tuning.show(&ctx, &root, &list, &dir);
         }
         for a in lab_actions {
             match a {

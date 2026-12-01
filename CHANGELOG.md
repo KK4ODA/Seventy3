@@ -58,6 +58,15 @@ manifest, so it is what the in-app "What's new" shows.
     tuning set, the trade-offs found, and a check against the start on
     recordings it wasn't tuned on. Reproducible with a seed.
   - `s73 metrics` for one processed file against its clean original.
+- **Tuning wizard** (Profiles > Tune with your recordings…;
+  `docs/ai-tuning.md`): on the recordings marked for tuning, run the
+  built-in optimiser with progress and a verdict on recordings it wasn't
+  tuned on, or export a package for an AI coding agent: the dataset with
+  fixed splits, the start profile, the schemas, the `s73` tool and a
+  generated prompt, with the location and callsign only as you choose.
+  Results come back by dropping the profile on the window; the profile
+  manager shows where a profile came from and has Undo after Use.
+- `s73 package`.
 - **Audio Lab** (Library > Open in Lab; `docs/audio-lab.md`): a stretch of
   a recording as it is and through two settings, switched instantly at the
   same place, loudness-matched, with spectrograms and measures; settings

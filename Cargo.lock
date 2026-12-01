@@ -3661,6 +3661,7 @@ dependencies = [
  "s73-dsp",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
