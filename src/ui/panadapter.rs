@@ -618,8 +618,19 @@ mod tests {
     }
 
     #[test]
-    fn ssb_click_centres_the_passband() {
+    fn click_puts_the_carrier_there_by_default() {
         let t = TuningSettings::default();
+        let usb = Passband { low_hz: 300.0, high_hz: 2700.0 };
+        // Click on a voice's carrier edge: the dial goes there, so the
+        // voice fills the passband.
+        assert_eq!(click_target(14_285_020.0, Some(Mode::Usb), Some(usb), &t), 14_285_000);
+        let lsb = Passband { low_hz: -2700.0, high_hz: -300.0 };
+        assert_eq!(click_target(7_199_980.0, Some(Mode::Lsb), Some(lsb), &t), 7_200_000);
+    }
+
+    #[test]
+    fn ssb_click_can_centre_the_passband() {
+        let t = TuningSettings { ssb_click_centers_passband: true, ..TuningSettings::default() };
         let usb = Passband { low_hz: 300.0, high_hz: 2700.0 };
         // Voice centred at 14.2865 → dial 14.285.
         assert_eq!(click_target(14_286_500.0, Some(Mode::Usb), Some(usb), &t), 14_285_000);

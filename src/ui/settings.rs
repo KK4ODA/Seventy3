@@ -361,6 +361,14 @@ fn display_tab(ui: &mut Ui, s: &mut Settings) {
         ui.checkbox(&mut d.pause_on_tx, "Pause the waterfall while transmitting");
         ui.end_row();
 
+        ui.label("");
+        ui.checkbox(&mut d.flatten_hump, "Flatten the hump around the dial").on_hover_text(
+            "On quiet bands the rig's first IF raises the noise in a broad hump centred on the dial \
+             that doesn't move when you tune. Seventy3 learns its shape while the span is 60 kHz or \
+             wider (a few seconds) and divides it out at every zoom.",
+        );
+        ui.end_row();
+
         ui.label("Band plan");
         ui.checkbox(&mut d.band_plan, "US privileges by licence class, above the spectrum");
         ui.end_row();
@@ -403,7 +411,11 @@ fn tuning_tab(ui: &mut Ui, s: &mut Settings) {
         ui.end_row();
 
         ui.label("SSB clicks");
-        ui.checkbox(&mut t.ssb_click_centers_passband, "Put the clicked signal in the passband");
+        ui.checkbox(&mut t.ssb_click_centers_passband, "Centre the passband on the click").on_hover_text(
+            "Off: a click puts the carrier (the dial) where you click, so clicking a signal's \
+             edge on the waterfall brings the voice into the passband. On: the click becomes \
+             the middle of the passband.",
+        );
         ui.end_row();
 
         ui.label("Spot markers");
@@ -538,10 +550,17 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         match d.nr {
             NrMode::Nr3 => {
                 ui.label("");
+                ui.checkbox(&mut d.nr3_guard, "Voice guard").on_hover_text(
+                    "RNNoise often takes an HF voice for noise and removes it: a voice tuned 15-20 Hz \
+                     off, or multipath echo, is enough. The guard runs NR2 alongside and uses its \
+                     output wherever RNNoise would remove speech; between words RNNoise's quiet is kept.",
+                );
+                ui.end_row();
+                ui.label("");
                 hint(
                     ui,
-                    "Works best with the rig's SSB low cut at 100 Hz. With less low end, Seventy3 \
-                     rebuilds the voice's pitch range so RNNoise still recognises the speech.",
+                    "Without the guard, NR3 is RNNoise alone, as in Thetis: very quiet between words, \
+                     but it can drop whole sentences of a mistuned or echoing signal.",
                 );
                 ui.end_row();
             }
@@ -622,7 +641,7 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
     hint(
         ui,
         "NR1: light, for weak CW and SSB. NR2: Thetis's spectral NR, the usual choice for SSB. \
-         NR3: neural-network voice denoiser, strongest on noisy SSB. NR4: adaptive spectral, \
+         NR3: neural-network voice denoiser, quietest between words. NR4: adaptive spectral, \
          adjustable strength.",
     );
 }

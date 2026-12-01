@@ -19,6 +19,7 @@ use crate::bands::{BANDS, Band, band_for};
 use crate::calibrate;
 use crate::config::{BandMemory, Palette, Settings};
 use crate::demo;
+use crate::dsp::flatten::Flattener;
 use crate::dsp::spectrum::{MAX_ZOOM, SpectrumFrame};
 use crate::pota::{SpotFeed, now_unix};
 use crate::rig::protocol::Mode;
@@ -106,6 +107,8 @@ pub struct App {
     trace_ref: f64,
     line_acc: Vec<f32>,
     line_count: u32,
+    /// Learns and divides out the rig's IF hump.
+    flattener: Flattener,
     floor_est: Option<f32>,
     colors_applied: (Palette, f32, f32),
     /// (start of this second, frames so far, frames in the last second)
@@ -140,6 +143,8 @@ pub struct App {
     started: Instant,
     screenshot_requested: bool,
     screenshot: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
+    /// The app icon, for the top bar (loaded on first use).
+    logo: Option<egui::TextureHandle>,
 }
 
 /// The receiver settings to run with: while transmitting, the IF tap sees
@@ -150,6 +155,21 @@ fn effective_sdr(sdr: &crate::sdr::SdrSettings, on_air: bool) -> crate::sdr::Sdr
         s.gain_tenths_db = Some(0);
     }
     s
+}
+
+/// The RTL-SDR's R820T gain steps, tenths of a dB, for when the dongle
+/// hasn't reported its own.
+const R820T_GAINS: [i32; 29] = [
+    0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229, 254, 280, 297, 328, 338, 364, 372, 386, 402, 421, 434,
+    439, 445, 480, 496,
+];
+
+/// The tuner gain one step below `current` (Auto counts as the default
+/// 20.7 dB), or `None` if it is already at the bottom.
+fn next_lower_gain(current: Option<i32>, gains: &[i32]) -> Option<i32> {
+    let gains = if gains.is_empty() { &R820T_GAINS[..] } else { gains };
+    let current = current.unwrap_or(207);
+    gains.iter().copied().filter(|g| *g < current).max()
 }
 
 /// Seconds of history the waterfall shows at its fastest speed.
@@ -277,6 +297,7 @@ impl App {
             trace: Trace::default(),
             trace_ref: 0.0,
             line_acc: Vec::new(),
+            flattener: Flattener::default(),
             line_count: 0,
             floor_est: None,
             colors_applied: (Palette::Classic, f32::NAN, f32::NAN),
@@ -302,6 +323,7 @@ impl App {
             started: Instant::now(),
             screenshot_requested: false,
             screenshot: Arc::new(Mutex::new(None)),
+            logo: None,
         }
     }
 
@@ -450,9 +472,17 @@ impl App {
         let frames: Vec<SpectrumFrame> = self.sdr.take_frames();
         let paused = rig.transmitting && self.settings.display.pause_on_tx;
         let d = self.settings.display.clone();
-        for frame in frames {
+        let fps = if self.fps_est > 1.0 { self.fps_est } else { self.settings.sdr.frames_per_sec.max(1.0) };
+        for mut frame in frames {
             self.frames_this_sec.1 += 1;
             self.feed_mode_calibration(&frame, rig);
+            if d.flatten_hump {
+                // Not from our own transmission, which the IF tap also sees.
+                if !rig.transmitting {
+                    self.flattener.learn(&frame, 1.0 / fps);
+                }
+                self.flattener.apply(&mut frame);
+            }
             if self.waterfall.generation != frame.generation || self.waterfall.width() != frame.db.len() {
                 self.waterfall.reset(frame.db.len(), frame.generation, frame.start_hz, frame.col_hz);
                 self.trace = Trace {
@@ -597,7 +627,19 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui, rig: &RigState) {
         let live = rig.connected;
+        if self.logo.is_none() {
+            self.logo = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon/seventy3-64.png"))
+                .ok()
+                .map(|icon| {
+                    let size = [icon.width as usize, icon.height as usize];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+                    ui.ctx().load_texture("seventy3-logo", image, egui::TextureOptions::LINEAR)
+                });
+        }
         ui.horizontal(|ui| {
+            if let Some(logo) = &self.logo {
+                ui.add(egui::Image::new((logo.id(), vec2(34.0, 34.0))));
+            }
             ui.vertical(|ui| {
                 ui.add_space(4.0);
                 ui.label(RichText::new("SEVENTY3").strong().size(17.0).color(theme::ACCENT));
@@ -931,7 +973,32 @@ impl App {
             };
             vfo::status_dot(ui, color, RichText::new(text).small());
             if sdr.overload && !self.sdr_on_air && Instant::now() >= self.overload_quiet_until {
-                ui.label(RichText::new("ADC overload: lower the RF gain").small().strong().color(theme::TX));
+                let now = self.settings.sdr.gain_tenths_db;
+                let link = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new("ADC overload: click to lower the RF gain").small().strong().color(theme::TX),
+                        )
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(match now {
+                        Some(g) => format!("RF gain is {:.1} dB. Each click lowers it one step.", g as f32 / 10.0),
+                        None => "RF gain is on Auto. A click switches it to manual, one step lower.".to_owned(),
+                    });
+                if link.clicked() {
+                    match next_lower_gain(now, &sdr.gains_tenths_db) {
+                        Some(g) => {
+                            self.settings.sdr.gain_tenths_db = Some(g);
+                            self.toast(format!("RF gain lowered to {:.1} dB", g as f32 / 10.0), theme::OK);
+                        }
+                        None => {
+                            self.toast("RF gain is already at its minimum: add attenuation at the IF tap", theme::WARN)
+                        }
+                    }
+                    // Let the new gain take effect before warning again.
+                    self.overload_quiet_until = Instant::now() + Duration::from_millis(1200);
+                }
             }
             if self.settings.audio.enabled {
                 ui.separator();
@@ -1548,5 +1615,20 @@ impl Drop for App {
         if self.settings != self.saved && self.launch.screenshot.is_none() {
             self.settings.save();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn overload_click_lowers_the_gain_a_step() {
+        let gains = [0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229];
+        assert_eq!(super::next_lower_gain(Some(207), &gains), Some(197));
+        assert_eq!(super::next_lower_gain(Some(200), &gains), Some(197));
+        assert_eq!(super::next_lower_gain(None, &gains), Some(197));
+        assert_eq!(super::next_lower_gain(Some(9), &gains), Some(0));
+        assert_eq!(super::next_lower_gain(Some(0), &gains), None);
+        // No list from the dongle: the R820T's.
+        assert_eq!(super::next_lower_gain(Some(496), &[]), Some(480));
     }
 }

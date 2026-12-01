@@ -56,7 +56,7 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 STATUS_NOTE = (
     f"<b>Version {VERSION}</b> adds the radio's audio through the computer's speakers, with noise reduction, "
     "plus a Tune button and calibration for every mode. It has been used on a real TS-480 with a DigiRig; "
-    "updates 0.2.1 to 0.2.3 fixed faults found there in NR2, NR3 and the noise blanker, so use 0.2.3 or "
+    "updates 0.2.1 to 0.2.4 fixed faults found there in NR2, NR3 and the noise blanker, so use 0.2.4 or "
     "later. If anything on your station doesn't match this guide, please report it (see the last page)."
 )
 
@@ -569,7 +569,9 @@ everyday = [
     grid(
         [
             ["To", "Do this"],
-            ["Tune to a signal", "Click it on the waterfall. In SSB, the signal lands in your receive passband."],
+            ["Tune to a signal", "Click it on the waterfall. In SSB the dial goes where you click, so click the "
+             "signal's carrier edge (the left edge of a USB signal, the right edge of LSB) and the voice lands "
+             "in your receive passband."],
             ["Fine-tune", f"Turn the mouse wheel, or press {ui('←')} and {ui('→')}. Hold {ui('Shift')} for 10× steps."],
             ["Slide along the band", "Drag the waterfall left or right."],
             ["Zoom in or out", f"The {ui('+')} and {ui('−')} buttons next to {ui('Span')}, the {ui('+')} and {ui('−')} "
@@ -608,10 +610,11 @@ story += [
         f"The four modes are the ones Thetis has, and each is checked with real speech: clean speech has to "
         f"come through intact. {ui('NR2')} (spectral, WDSP's EMNR) is the usual choice for SSB and takes "
         f"10 to 20 dB off the noise. {ui('NR4')} (libspecbleach) is gentler and lets you set how many dB "
-        f"to take off. {ui('NR3')} (RNNoise, the same neural network as Thetis's NR3) removes the most "
-        f"noise. It works best with the radio's SSB low cut at 100 Hz; with less low end, Seventy3 rebuilds "
-        f"the voice's pitch range so RNNoise still recognises the speech. {ui('NR1')} (adaptive LMS) is light "
-        f"and suits weak CW; it makes voices sound hollow. Delays: NR2 about 85 ms, NR4 65 ms, NR3 30 ms."
+        f"to take off. {ui('NR3')} (RNNoise, the same neural network as Thetis's NR3) is the quietest "
+        f"between words. On HF it often takes a voice for noise (a voice tuned 15 to 20 Hz off, or multipath "
+        f"echo, is enough), so its {ui('Voice guard')} (on by default) runs NR2 alongside and uses NR2's "
+        f"output wherever RNNoise would remove speech. {ui('NR1')} (adaptive LMS) is light and suits weak CW; "
+        f"it makes voices sound hollow. Delays: NR2 about 85 ms, NR3 90 ms (30 ms without the guard), NR4 65 ms."
     ), P(
         f"{ui('ANF')} notches out steady tones (a carrier, someone tuning up); it thins voices a little, so "
         f"leave it off otherwise. {ui('NB')} removes isolated clicks such as electric fences and static "
@@ -652,10 +655,12 @@ story += [
             [ui("No speakers found apart from the USB sound card"), f"Choose the output in "
              f"{ui('Settings' + SEP + 'Audio')}."],
             ["Audio is distorted or very quiet", "Check the input level meter in Settings > Audio (step 9)."],
-            ["Noise reduction distorts or chops the speech", f"Update to 0.2.3 or later ({ui('Settings' + SEP + 'About')}, "
+            ["Noise reduction distorts or chops the speech", f"Update to 0.2.4 or later ({ui('Settings' + SEP + 'About')}, "
              f"{ui('Check now')}): earlier versions had faults in NR2, NR3 and the noise blanker."],
-            ["NR3 removes the speech", "Update to the latest version. Set the radio's SSB low cut to 100 Hz. "
-             "If it still happens, use NR2 or NR4 and please report it."],
+            ["NR3 removes the speech", f"Update to 0.2.4 or later and keep NR3's {ui('Voice guard')} ticked in "
+             f"{ui('Settings' + SEP + 'Audio')}."],
+            ["A hump in the noise that stays at the dial", f"That's the radio's IF. {ui('Flatten the hump around the dial')} "
+             f"in {ui('Settings' + SEP + 'Display')} (on by default) learns its shape whenever the span is 60 kHz or wider."],
             ["Noise warbles or pumps up in pauses", f"In {ui('Settings' + SEP + 'Audio')}, turn {ui('AGC')} off and set "
              f"NR2's noise estimate to {ui('MMSE')}."],
             ["The window doesn't open", f"Start Seventy3 with {mono('--opengl')} (step 2)."],

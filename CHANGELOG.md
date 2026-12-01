@@ -4,6 +4,45 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.2.4] - 2026-12-01
+
+### Added
+
+- An app icon ("73" over a spectrum trace) for the window, the taskbar and
+  seventy3.exe, also shown in the top bar.
+- The "ADC overload" warning is clickable: each click lowers the RF gain one
+  step (from Auto, to manual just below the default) and says what it is.
+- The broad hump of noise the rig's first IF puts around the dial (it stays
+  put when you tune) is flattened out of the spectrum and waterfall. The
+  shape is learned in a few seconds whenever the span is 60 kHz or wider
+  and applied at every zoom. Settings > Display, on by default.
+
+### Changed
+
+- In SSB, clicking the waterfall now puts the carrier (the dial) where you
+  click: click a signal's carrier edge and the voice lands in the
+  passband. Centring the passband on the click is still in Settings >
+  Tuning.
+
+### Fixed
+
+- NR3 still removed the speech of real SSB signals, strong ones included.
+  Measured on a recording of a 40 m QSO: RNNoise took out all but a few
+  words (the voiced parts came out 35 dB down). It recognises a voice by
+  harmonics lined up on its pitch, and on HF they often aren't: being tuned
+  15-20 Hz off, or multipath echo, is enough. NR3 now has a voice guard
+  (Settings > Audio, on by default): NR2 runs alongside, and wherever NR2
+  hears speech that RNNoise removed, NR2's output is used. On the
+  recording the speech now comes through (1.3 dB down) and the background
+  drops 17.5 dB, more than NR2's 14.4. NR3's delay is 90 ms with the
+  guard.
+
+- On a Windows PC in light mode, buttons turned white and some text (the
+  span readout, for one) went black on the dark panels: the app followed
+  the system's light theme. It now always uses its own dark theme.
+- NR3's speech probability and pitch-helper use are available for
+  diagnostics (`examples/nr_file.rs` runs a recording through each NR).
+
 ## [0.2.3] - 2026-12-01
 
 ### Fixed

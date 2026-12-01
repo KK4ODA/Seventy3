@@ -56,6 +56,9 @@ pub struct DisplaySettings {
     pub band_plan: bool,
     /// The operator's licence class, highlighted in the band plan.
     pub licence_class: Option<crate::bandplan::LicenceClass>,
+    /// Divide out the hump the rig's first IF puts around the dial (see
+    /// `dsp::flatten`).
+    pub flatten_hump: bool,
 }
 
 impl Default for DisplaySettings {
@@ -72,6 +75,7 @@ impl Default for DisplaySettings {
             spectrum_fraction: 0.32,
             band_plan: true,
             licence_class: None,
+            flatten_hump: true,
         }
     }
 }
@@ -84,13 +88,38 @@ pub struct TuningSettings {
     /// One mouse-wheel notch or arrow key.
     pub step_hz: u32,
     /// For SSB, a click tunes so the clicked signal falls in the middle of
-    /// the passband instead of on the dial frequency.
+    /// the passband. Off (the default since 0.2.4), a click puts the dial
+    /// (the carrier) where you click: click a signal's carrier edge and the
+    /// voice lands in the passband.
     pub ssb_click_centers_passband: bool,
+    /// Which revision of the defaults these settings have seen (see
+    /// `migrate`); settings from before 0.2.4 read as 0.
+    #[serde(default)]
+    pub defaults_rev: u32,
+}
+
+/// Bump when a tuning default changes in a way saved settings should pick up.
+const TUNING_DEFAULTS_REV: u32 = 1;
+
+impl TuningSettings {
+    /// Brings settings saved by an older version up to date, once.
+    pub fn migrate(&mut self) {
+        if self.defaults_rev < 1 {
+            // 0.2.4: clicks put the carrier where you click.
+            self.ssb_click_centers_passband = false;
+        }
+        self.defaults_rev = TUNING_DEFAULTS_REV;
+    }
 }
 
 impl Default for TuningSettings {
     fn default() -> Self {
-        TuningSettings { click_snap_hz: 100, step_hz: 100, ssb_click_centers_passband: true }
+        TuningSettings {
+            click_snap_hz: 100,
+            step_hz: 100,
+            ssb_click_centers_passband: false,
+            defaults_rev: TUNING_DEFAULTS_REV,
+        }
     }
 }
 
@@ -223,6 +252,7 @@ impl Settings {
             Ok(text) => match serde_json::from_str::<Settings>(&text) {
                 Ok(mut s) => {
                     s.audio.migrate();
+                    s.tuning.migrate();
                     s
                 }
                 Err(e) => {
@@ -275,5 +305,20 @@ mod tests {
         assert_eq!(s.serial.baud, 9600);
         assert_eq!(s.sdr.if_map.if_center_hz, 73_095_000.0);
         assert_eq!(s.tx_timeout_secs, 180);
+    }
+
+    #[test]
+    fn click_to_tune_moves_to_the_carrier_once() {
+        // Saved by 0.2.3: passband-centred clicks, no revision.
+        let old = r#"{"tuning": {"click_snap_hz": 50, "step_hz": 100, "ssb_click_centers_passband": true}}"#;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        s.tuning.migrate();
+        assert!(!s.tuning.ssb_click_centers_passband);
+        assert_eq!(s.tuning.click_snap_hz, 50);
+        // Turned back on after the update: stays on.
+        s.tuning.ssb_click_centers_passband = true;
+        let mut again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        again.tuning.migrate();
+        assert!(again.tuning.ssb_click_centers_passband);
     }
 }

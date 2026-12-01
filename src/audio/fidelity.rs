@@ -11,7 +11,7 @@
 use super::blocks::{BandPass, NoiseBlanker, Resampler};
 use super::emnr::{Emnr, EmnrConfig};
 use super::lms::Lms;
-use super::nr3::Nr3;
+use super::nr3::{GuardedNr3, Nr3};
 use super::nr4::{Nr4, Nr4Config};
 use super::test_signals::noise;
 
@@ -53,10 +53,12 @@ pub enum Proc {
     Nb,
     Nr2,
     Nr3,
+    /// NR3 with the voice guard (as the app runs it by default).
+    Nr3Guard,
     Nr4,
 }
 
-pub const ALL: [Proc; 6] = [Proc::Nr1, Proc::Anf, Proc::Nb, Proc::Nr2, Proc::Nr3, Proc::Nr4];
+pub const ALL: [Proc; 7] = [Proc::Nr1, Proc::Anf, Proc::Nb, Proc::Nr2, Proc::Nr3, Proc::Nr3Guard, Proc::Nr4];
 
 type Processor = (Box<dyn FnMut(&mut [f32])>, usize);
 
@@ -82,6 +84,12 @@ fn make(p: Proc) -> Processor {
         }
         Proc::Nr3 => {
             let mut x = Nr3::new().expect("NR3");
+            let lat = x.latency();
+            (Box::new(move |b| x.process(b)), lat)
+        }
+        Proc::Nr3Guard => {
+            let cfg = EmnrConfig { npe_method: 1, ..EmnrConfig::default() };
+            let mut x = GuardedNr3::new(FS, cfg).expect("NR3");
             let lat = x.latency();
             (Box::new(move |b| x.process(b)), lat)
         }
@@ -228,7 +236,13 @@ fn lms_matches_wdsp() {
 #[test]
 fn processors_keep_speech_intact_and_report_their_delay() {
     // (processor, minimum clean SDR, minimum improvement at 10 dB SNR)
-    let cases = [(Proc::Nr2, 35.0, 3.0), (Proc::Nr3, 14.0, 1.5), (Proc::Nr4, 35.0, 3.0), (Proc::Nb, 18.0, -1.0)];
+    let cases = [
+        (Proc::Nr2, 35.0, 3.0),
+        (Proc::Nr3, 14.0, 1.5),
+        (Proc::Nr3Guard, 14.0, 1.5),
+        (Proc::Nr4, 35.0, 3.0),
+        (Proc::Nb, 18.0, -1.0),
+    ];
     for (p, min_clean, min_gain) in cases {
         for block in [480, 333] {
             let c = measure_at(p, block, None, 0.0, 9.0);
@@ -248,7 +262,7 @@ fn processors_keep_speech_intact_and_report_their_delay() {
 /// The noise reducers work whatever the sound card's level.
 #[test]
 fn noise_reducers_work_at_any_level() {
-    for p in [Proc::Nr2, Proc::Nr3, Proc::Nr4] {
+    for p in [Proc::Nr2, Proc::Nr3, Proc::Nr3Guard, Proc::Nr4] {
         for level in [-30.0, -12.0, 0.0] {
             let n = measure_at(p, 480, Some(10.0), level, 9.0);
             assert!(
@@ -326,6 +340,28 @@ fn level_report() {
             println!("  {level:>4} dBFS  SNR {}", row.join("  "));
         }
     }
+}
+
+/// Shifts every frequency in `x` by `hz`, as mistuning an SSB receiver does.
+pub fn freq_shift(x: &[f32], hz: f64) -> Vec<f32> {
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex64;
+    let n = x.len().next_power_of_two();
+    let mut planner = FftPlanner::<f64>::new();
+    let mut b: Vec<Complex64> = x.iter().map(|v| Complex64::new(f64::from(*v), 0.0)).collect();
+    b.resize(n, Complex64::default());
+    planner.plan_fft_forward(n).process(&mut b);
+    // Analytic signal: positive frequencies only, doubled.
+    for (k, c) in b.iter_mut().enumerate() {
+        if k > n / 2 {
+            *c = Complex64::default();
+        } else if k > 0 && k < n / 2 {
+            *c *= 2.0;
+        }
+    }
+    planner.plan_fft_inverse(n).process(&mut b);
+    let w = 2.0 * std::f64::consts::PI * hz / FS;
+    (0..x.len()).map(|i| ((b[i] * Complex64::from_polar(1.0, w * i as f64)).re / n as f64) as f32).collect()
 }
 
 /// Brick-wall band-pass by FFT, like a rig's SSB filter (nothing outside).

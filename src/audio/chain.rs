@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::blocks::{Agc, BandPass, NoiseBlanker};
 use super::emnr::{Emnr, EmnrConfig};
 use super::lms::Lms;
-use super::nr3::Nr3;
+use super::nr3::{GuardedNr3, Nr3};
 use super::nr4::{Nr4, Nr4Config};
 
 pub const RATE: u32 = 48_000;
@@ -107,6 +107,9 @@ pub struct DspSettings {
     /// Blank spikes this many times above the average level.
     pub nb_threshold: f32,
     pub agc: bool,
+    /// NR3's voice guard: NR2 fills in where RNNoise takes a voice for
+    /// noise (see `nr3`).
+    pub nr3_guard: bool,
     pub filter: bool,
     pub low_cut_hz: f32,
     pub high_cut_hz: f32,
@@ -124,6 +127,7 @@ impl Default for DspSettings {
             // The rig's AGC already levels the audio; a second one on top
             // pumps the noise up in every pause.
             agc: false,
+            nr3_guard: true,
             filter: true,
             low_cut_hz: 150.0,
             high_cut_hz: 3000.0,
@@ -138,6 +142,7 @@ enum Nr {
     Nr1(Box<Lms>),
     Nr2(Box<Emnr>),
     Nr3(Box<Nr3>),
+    Guarded(Box<GuardedNr3>),
     Nr4(Box<Nr4>),
 }
 
@@ -155,6 +160,13 @@ fn make_nr(cfg: &DspSettings) -> Nr {
         NrMode::Off => Nr::Off,
         NrMode::Nr1 => Nr::Nr1(Box::new(Lms::nr1())),
         NrMode::Nr2 => Nr::Nr2(Box::new(Emnr::new(f64::from(RATE), cfg.nr2.emnr()))),
+        NrMode::Nr3 if cfg.nr3_guard => match GuardedNr3::new(f64::from(RATE), cfg.nr2.emnr()) {
+            Some(nr) => Nr::Guarded(Box::new(nr)),
+            None => {
+                log::warn!("NR3 couldn't start");
+                Nr::Off
+            }
+        },
         NrMode::Nr3 => match Nr3::new() {
             Some(nr) => Nr::Nr3(Box::new(nr)),
             None => {
@@ -198,11 +210,12 @@ impl Chain {
         if cfg.low_cut_hz != self.cfg.low_cut_hz || cfg.high_cut_hz != self.cfg.high_cut_hz {
             self.bp = BandPass::new(f64::from(fs), f64::from(cfg.low_cut_hz), f64::from(cfg.high_cut_hz));
         }
-        if cfg.nr != self.cfg.nr {
+        if cfg.nr != self.cfg.nr || cfg.nr3_guard != self.cfg.nr3_guard {
             self.nr = make_nr(&cfg);
         } else {
             match &mut self.nr {
                 Nr::Nr2(e) => e.set_config(cfg.nr2.emnr()),
+                Nr::Guarded(g) => g.set_nr2_config(cfg.nr2.emnr()),
                 Nr::Nr4(n) if n.config() != cfg.nr4 => n.set_config(cfg.nr4),
                 _ => {}
             }
@@ -215,6 +228,7 @@ impl Chain {
         let nr = match &self.nr {
             Nr::Nr2(e) => e.latency(),
             Nr::Nr3(n) => n.latency(),
+            Nr::Guarded(n) => n.latency(),
             Nr::Nr4(n) => n.latency(),
             _ => 0,
         };
@@ -238,6 +252,7 @@ impl Chain {
             Nr::Nr1(n) => n.process(block),
             Nr::Nr2(n) => n.process(block),
             Nr::Nr3(n) => n.process(block),
+            Nr::Guarded(n) => n.process(block),
             Nr::Nr4(n) => n.process(block),
         }
         if self.cfg.agc {
@@ -271,9 +286,11 @@ mod tests {
         let mut chain = Chain::new(DspSettings::default());
         let mut block = vec![0.1f32; BLOCK];
         for nr in NrMode::ALL.iter().chain(NrMode::ALL.iter().rev()) {
-            chain.set_settings(DspSettings { nr: *nr, ..DspSettings::default() });
-            for _ in 0..20 {
-                chain.process(&mut block);
+            for nr3_guard in [true, false] {
+                chain.set_settings(DspSettings { nr: *nr, nr3_guard, ..DspSettings::default() });
+                for _ in 0..20 {
+                    chain.process(&mut block);
+                }
             }
         }
     }
