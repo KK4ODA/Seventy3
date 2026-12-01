@@ -296,6 +296,49 @@ impl NoiseBlanker {
     }
 }
 
+/// Which channel(s) of a multichannel sound card or file make the mono
+/// signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelSel {
+    /// Average of all channels.
+    #[default]
+    Mix,
+    Left,
+    Right,
+}
+
+impl ChannelSel {
+    pub const ALL: [ChannelSel; 3] = [ChannelSel::Mix, ChannelSel::Left, ChannelSel::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChannelSel::Mix => "Both (average)",
+            ChannelSel::Left => "Left",
+            ChannelSel::Right => "Right",
+        }
+    }
+}
+
+/// Appends the mono signal of interleaved frames to `out`. The live engine,
+/// the recorder and the offline tools all use this, so they agree exactly.
+pub fn downmix(interleaved: &[f32], channels: usize, sel: ChannelSel, out: &mut Vec<f32>) {
+    let ch = channels.max(1);
+    if ch == 1 {
+        out.extend_from_slice(interleaved);
+        return;
+    }
+    let pick = match sel {
+        ChannelSel::Left => Some(0),
+        ChannelSel::Right => Some(1),
+        ChannelSel::Mix => None,
+    };
+    out.extend(interleaved.chunks_exact(ch).map(|f| match pick {
+        Some(i) => f[i],
+        None => f.iter().sum::<f32>() / ch as f32,
+    }));
+}
+
 /// Streaming cubic (Catmull-Rom) resampler with an adjustable ratio, used
 /// for sound cards that don't run at 48 kHz and to absorb the slow drift
 /// between two sound cards' clocks.

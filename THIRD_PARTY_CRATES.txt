@@ -8,7 +8,7 @@ is shown and its authors are the copyright holders. The C and ported
 code (WDSP, libspecbleach, PFFFT, RNNoise) is covered in THIRD_PARTY.md.
 
 Summary:
-  MIT License: 215 crate(s)
+  MIT License: 216 crate(s)
   ISC License: 24 crate(s)
   Unicode License v3: 20 crate(s)
   Apache License 2.0: 18 crate(s)
@@ -3275,6 +3275,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
+  fs4 1.1.0  (by Dan Burkert <dan@danburkert.com>, Al Liu <scygliu1@gmail.com>)
   unicode-properties 0.1.5  (by Charles Lew <crlf0710@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>)
   unicode-segmentation 1.13.3  (by kwantam <kwantam@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>)
   unicode-width 0.2.3  (by kwantam <kwantam@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>)

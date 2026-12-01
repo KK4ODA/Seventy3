@@ -49,16 +49,7 @@ pub struct Audio {
     pub samples: Vec<f32>,
 }
 
-/// Which channel(s) make the mono signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ChannelSel {
-    /// Average of all channels.
-    #[default]
-    Mix,
-    Left,
-    Right,
-}
+pub use s73_dsp::blocks::ChannelSel;
 
 impl Audio {
     pub fn frames(&self) -> usize {
@@ -71,22 +62,23 @@ impl Audio {
 
     /// One channel (or the average of all).
     pub fn mono(&self, sel: ChannelSel) -> Vec<f32> {
-        let ch = usize::from(self.channels.max(1));
-        if ch == 1 {
-            return self.samples.clone();
+        let mut out = Vec::with_capacity(self.frames());
+        s73_dsp::blocks::downmix(&self.samples, usize::from(self.channels), sel, &mut out);
+        out
+    }
+
+    /// Mono at the chain's rate (48 kHz), resampled the way the live engine
+    /// resamples a sound card that runs at another rate. A 48 kHz file is
+    /// used as it is.
+    pub fn mono_48k(&self, sel: ChannelSel) -> Vec<f32> {
+        let mono = self.mono(sel);
+        let rate = s73_dsp::chain::RATE;
+        if self.rate == rate {
+            return mono;
         }
-        let pick = match sel {
-            ChannelSel::Left => Some(0),
-            ChannelSel::Right => Some(1.min(ch - 1)),
-            ChannelSel::Mix => None,
-        };
-        self.samples
-            .chunks_exact(ch)
-            .map(|f| match pick {
-                Some(i) => f[i],
-                None => f.iter().sum::<f32>() / ch as f32,
-            })
-            .collect()
+        let mut out = Vec::with_capacity(mono.len() * rate as usize / self.rate.max(1) as usize + 16);
+        s73_dsp::blocks::Resampler::new(f64::from(self.rate), f64::from(rate)).process(&mono, &mut out);
+        out
     }
 }
 

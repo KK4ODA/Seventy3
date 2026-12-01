@@ -136,6 +136,14 @@ impl SimRig {
                 Ok(w) if digits.len() == 3 && (5..=100).contains(&w) => sh.power_w.store(w, Ordering::Relaxed),
                 _ => self.reply("?;"),
             },
+            ("GT", "") => self.reply("GT005;"),
+            ("NB", "") => self.reply("NB0;"),
+            ("NR", "") => self.reply("NR0;"),
+            ("PA", "") => self.reply("PA10;"),
+            ("RA", "") => self.reply("RA0000;"),
+            ("RG", "") => self.reply("RG255;"),
+            ("AG", "0") => self.reply("AG0100;"),
+            // The simulator has no beat canceller, so this one is unknown.
             _ => self.reply("?;"),
         }
     }

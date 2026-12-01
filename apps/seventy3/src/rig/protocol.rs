@@ -121,6 +121,9 @@ pub enum Answer {
     LowCut(u8),
     /// Transmit power setting in watts (`PC`).
     Power(u16),
+    /// A receive setting read for recording metadata (`GT`, `NB`, `NR`,
+    /// `PA`, `RA`, `RG`, `BC`, `AG`): its key in `cmd::SETTINGS` and value.
+    Setting(&'static str, String),
     /// `?;` — the last command was not accepted.
     Rejected,
     /// `E;` or `O;` — the rig reported a communication error or overflow.
@@ -150,9 +153,49 @@ pub fn parse(frame: &str) -> Answer {
         "SH" => body.parse().ok().map(Answer::HighCut),
         "SL" => body.parse().ok().map(Answer::LowCut),
         "PC" => body.parse().ok().map(Answer::Power),
+        "GT" | "NB" | "NR" | "PA" | "RA" | "RG" | "BC" | "AG" => parse_setting(prefix, body),
         _ => None,
     };
     parsed.unwrap_or_else(|| Answer::Other(frame.to_owned()))
+}
+
+/// The settings answers, as plain words where the meaning is certain and
+/// the rig's own digits otherwise (`GT`, whose scale differs by firmware).
+fn parse_setting(prefix: &str, body: &str) -> Option<Answer> {
+    if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let first = body.as_bytes()[0];
+    let onoff = |b: u8| if b == b'0' { "off" } else { "on" }.to_string();
+    let (key, value) = match prefix {
+        "GT" => ("agc", body.to_string()),
+        "NB" => ("nb", onoff(first)),
+        "NR" => (
+            "nr",
+            match first {
+                b'0' => "off".into(),
+                b'1' => "nr1".into(),
+                b'2' => "nr2".into(),
+                _ => body.to_string(),
+            },
+        ),
+        "PA" => ("preamp", onoff(first)),
+        "RA" => ("attenuator", if body.get(..2) == Some("00") { "off".into() } else { "on".into() }),
+        "RG" => ("rf_gain", body.parse::<u16>().ok()?.to_string()),
+        "BC" => (
+            "beat_cancel",
+            match first {
+                b'0' => "off".into(),
+                b'1' => "bc1".into(),
+                b'2' => "bc2".into(),
+                _ => body.to_string(),
+            },
+        ),
+        // AG P1 P2P2P2: P1 is always 0 on the TS-480.
+        "AG" if body.len() == 4 => ("af_gain", body[1..].parse::<u16>().ok()?.to_string()),
+        _ => return None,
+    };
+    Some(Answer::Setting(key, value))
 }
 
 fn parse_freq(digits: &str) -> Option<u64> {
@@ -247,6 +290,17 @@ pub mod cmd {
     /// Transmit with the rig's default source (used if `TX0;` is rejected).
     pub const TX_PLAIN: &str = "TX;";
     pub const RX: &str = "RX;";
+    /// Receive settings read once when a recording starts: (key, command).
+    pub const SETTINGS: [(&str, &str); 8] = [
+        ("agc", "GT;"),
+        ("nb", "NB;"),
+        ("nr", "NR;"),
+        ("preamp", "PA;"),
+        ("attenuator", "RA;"),
+        ("rf_gain", "RG;"),
+        ("beat_cancel", "BC;"),
+        ("af_gain", "AG0;"),
+    ];
 
     /// Sets VFO A. The frequency is clamped to the rig's tuning range.
     pub fn set_freq_a(hz: u64) -> String {
@@ -371,6 +425,12 @@ mod tests {
         assert_eq!(parse("SH05"), Answer::HighCut(5));
         assert_eq!(parse("SL03"), Answer::LowCut(3));
         assert_eq!(parse("PC100"), Answer::Power(100));
+        assert_eq!(parse("NR2"), Answer::Setting("nr", "nr2".into()));
+        assert_eq!(parse("PA00"), Answer::Setting("preamp", "off".into()));
+        assert_eq!(parse("RA0100"), Answer::Setting("attenuator", "on".into()));
+        assert_eq!(parse("RG128"), Answer::Setting("rf_gain", "128".into()));
+        assert_eq!(parse("AG0255"), Answer::Setting("af_gain", "255".into()));
+        assert!(matches!(parse("NBx"), Answer::Other(_)));
         assert_eq!(parse("?"), Answer::Rejected);
         assert_eq!(parse("E"), Answer::CommError);
         assert_eq!(parse("O"), Answer::CommError);

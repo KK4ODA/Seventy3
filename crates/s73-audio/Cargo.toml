@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 s73-dsp.workspace = true
+s73-eval.workspace = true
 cpal.workspace = true
 ringbuf.workspace = true
 serde.workspace = true

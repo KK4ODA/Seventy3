@@ -2,8 +2,9 @@
 //! card, through the DSP chain to the speakers.
 //!
 //! ```text
-//! input callback -> ring -> [audio thread: resample to 48 kHz -> Chain ->
-//! volume/mute -> resample to the output rate] -> ring -> output callback
+//! input callback -> ring -> [audio thread: Pipeline (channel select,
+//! resample to 48 kHz, Chain, recorder taps) -> volume/mute -> resample to
+//! the output rate] -> ring -> output callback
 //! ```
 //!
 //! The DSP runs on its own thread, never in a sound-card callback, so a slow
@@ -24,8 +25,43 @@ use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use serde::{Deserialize, Serialize};
 
-use s73_dsp::blocks::Resampler;
-use s73_dsp::chain::{BLOCK, Chain, DspSettings, RATE};
+use s73_dsp::blocks::{ChannelSel, Resampler};
+use s73_dsp::chain::{BLOCK, DspSettings, RATE};
+use s73_eval::recording::Kind;
+use s73_eval::writer::Ended;
+
+use crate::pipeline::{
+    DeviceFormat, Pipeline, PlayRequest, PlayStatus, Player, PrerollRequest, RecResult, RecStatus, RecordRequest,
+};
+
+/// Recording settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingSettings {
+    /// Library folder; empty uses Documents/Seventy3/Recordings.
+    pub dir: String,
+    pub kind: Kind,
+    /// Stop a recording after this many minutes (0: no limit).
+    pub max_minutes: u32,
+    /// Seconds of input always kept for "Save the last minute" (0: off).
+    pub preroll_s: u32,
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        RecordingSettings { dir: String::new(), kind: Kind::Paired, max_minutes: 120, preroll_s: 60 }
+    }
+}
+
+impl RecordingSettings {
+    pub fn library_dir(&self) -> std::path::PathBuf {
+        if self.dir.trim().is_empty() {
+            s73_eval::recording::default_recordings_dir()
+        } else {
+            std::path::PathBuf::from(self.dir.trim())
+        }
+    }
+}
 
 /// Audio settings, saved with the rest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,10 +76,13 @@ pub struct AudioSettings {
     /// 0..=1, applied on a square-law curve.
     pub volume: f32,
     pub mute_on_tx: bool,
+    /// Which input channel carries the receive audio.
+    pub channel: ChannelSel,
     pub dsp: DspSettings,
     /// No noise reduction while the radio is in a data mode (FSK/RTTY):
     /// decoders do better on the plain audio.
     pub nr_off_in_data: bool,
+    pub recording: RecordingSettings,
     /// Which revision of the DSP defaults these settings have seen; see
     /// `migrate`. Missing (settings from 0.2.0) reads as 0, not as the
     /// current revision.
@@ -80,8 +119,10 @@ impl Default for AudioSettings {
             output_device: String::new(),
             volume: 0.6,
             mute_on_tx: true,
+            channel: ChannelSel::Mix,
             dsp: DspSettings::default(),
             nr_off_in_data: true,
+            recording: RecordingSettings::default(),
             defaults_rev: DEFAULTS_REV,
         }
     }
@@ -104,6 +145,14 @@ pub struct AudioStatus {
     pub latency_ms: f32,
     /// Share of real time spent in the DSP chain, percent.
     pub dsp_load: f32,
+    /// The input's sample rate and channel count.
+    pub input_format: Option<(u32, u16)>,
+    pub recording: Option<RecStatus>,
+    /// How the last recording (or pre-roll save) ended.
+    pub last_recording: Option<RecResult>,
+    pub playing: Option<PlayStatus>,
+    /// Seconds of input in the pre-roll buffer.
+    pub preroll_s: f32,
 }
 
 /// The sound cards on this computer.
@@ -245,6 +294,11 @@ impl DriftControl {
 
 enum Ctl {
     Settings(Box<AudioSettings>),
+    StartRecording(Box<RecordRequest>),
+    StopRecording,
+    SavePreroll(Box<PrerollRequest>),
+    Play(Box<PlayRequest>),
+    StopPlayback,
     Stop,
 }
 
@@ -273,11 +327,39 @@ impl AudioEngine {
         AudioEngine { ctl, shared, thread }
     }
 
-    pub fn set_settings(&self, settings: &AudioSettings) {
-        let _ = self.ctl.send(Ctl::Settings(Box::new(settings.clone())));
+    fn send(&self, c: Ctl) {
+        let _ = self.ctl.send(c);
         if let Some(t) = &self.thread {
             t.thread().unpark();
         }
+    }
+
+    pub fn set_settings(&self, settings: &AudioSettings) {
+        self.send(Ctl::Settings(Box::new(settings.clone())));
+    }
+
+    /// Starts recording; `status().recording` shows it, and
+    /// `status().last_recording` how it ended.
+    pub fn start_recording(&self, req: RecordRequest) {
+        self.send(Ctl::StartRecording(Box::new(req)));
+    }
+
+    pub fn stop_recording(&self) {
+        self.send(Ctl::StopRecording);
+    }
+
+    /// Saves the pre-roll buffer (the last minute of input) as a recording.
+    pub fn save_preroll(&self, req: PrerollRequest) {
+        self.send(Ctl::SavePreroll(Box::new(req)));
+    }
+
+    /// Plays audio through the chain in place of the sound card's input.
+    pub fn play(&self, req: PlayRequest) {
+        self.send(Ctl::Play(Box::new(req)));
+    }
+
+    pub fn stop_playback(&self) {
+        self.send(Ctl::StopPlayback);
     }
 
     /// Mutes the speakers (while transmitting), with a short fade.
@@ -310,6 +392,8 @@ struct Streams {
     in_cons: HeapCons<f32>,
     out_prod: HeapProd<f32>,
     in_rate: u32,
+    in_channels: u16,
+    in_format: String,
     out_rate: u32,
     failed: Arc<AtomicBool>,
     underruns: Arc<AtomicU32>,
@@ -318,43 +402,76 @@ struct Streams {
     output: String,
 }
 
+/// Volume, mute and the output resampler.
+struct OutStage {
+    out_rs: Resampler,
+    drift: DriftControl,
+    out_buf: Vec<f32>,
+    gain: f32,
+}
+
+impl OutStage {
+    fn new(out_rate: u32) -> Self {
+        OutStage {
+            out_rs: Resampler::new(f64::from(RATE), f64::from(out_rate)),
+            drift: DriftControl::new(OUT_TARGET_S),
+            out_buf: Vec::with_capacity(16_384),
+            gain: 0.0,
+        }
+    }
+
+    /// Sends a processed 48 kHz block to the speakers. `drift`: trim the
+    /// resampler to hold the buffer (live input); file playback is paced by
+    /// the buffer itself instead.
+    fn push(&mut self, block: &mut [f32], target_gain: f32, st: &mut Streams, drift: bool) {
+        // 10 ms fades for mute and volume changes.
+        let fade = 1.0 / (0.01 * RATE as f32);
+        for s in block.iter_mut() {
+            self.gain += (target_gain - self.gain).clamp(-fade * 2.0, fade * 2.0);
+            *s = (*s * self.gain).clamp(-1.0, 1.0);
+        }
+        let fill_s = st.out_prod.occupied_len() as f64 / f64::from(st.out_rate);
+        if fill_s > OUT_TARGET_S + 0.05 {
+            // Far too much queued (input arrived while the devices were
+            // opening, or the output stalled): drop this block rather than
+            // let the delay build up. The trim only handles drift.
+            return;
+        }
+        let trim = if drift { self.drift.update(fill_s, BLOCK as f64 / f64::from(RATE)) } else { 0.0 };
+        self.out_rs.set_ratio(f64::from(RATE) * (1.0 + trim), f64::from(st.out_rate));
+        self.out_buf.clear();
+        self.out_rs.process(block, &mut self.out_buf);
+        st.out_prod.push_slice(&self.out_buf);
+    }
+}
+
 struct AudioThread {
     settings: AudioSettings,
     shared: Arc<Shared>,
     rx: Receiver<Ctl>,
-    chain: Chain,
+    pipe: Pipeline,
+    player: Option<Player>,
+    last_rec: Option<RecResult>,
     streams: Option<Streams>,
     retry_at: Instant,
-    in_rs: Resampler,
-    out_rs: Resampler,
-    drift: DriftControl,
+    out: OutStage,
     scratch: Vec<f32>,
-    at48: Vec<f32>,
-    out_buf: Vec<f32>,
-    gain: f32,
-    in_peak: f32,
-    busy: Duration,
     stats_at: Instant,
 }
 
 impl AudioThread {
     fn new(settings: AudioSettings, shared: Arc<Shared>, rx: Receiver<Ctl>) -> Self {
         AudioThread {
-            chain: Chain::new(settings.dsp.clone()),
+            pipe: Pipeline::new(settings.dsp.clone(), settings.channel, settings.recording.preroll_s),
             settings,
             shared,
             rx,
+            player: None,
+            last_rec: None,
             streams: None,
             retry_at: Instant::now(),
-            in_rs: Resampler::new(f64::from(RATE), f64::from(RATE)),
-            out_rs: Resampler::new(f64::from(RATE), f64::from(RATE)),
-            drift: DriftControl::new(OUT_TARGET_S),
-            scratch: vec![0.0; 8192],
-            at48: Vec::with_capacity(16_384),
-            out_buf: Vec::with_capacity(16_384),
-            gain: 0.0,
-            in_peak: 0.0,
-            busy: Duration::ZERO,
+            out: OutStage::new(RATE),
+            scratch: vec![0.0; 16_384],
             stats_at: Instant::now(),
         }
     }
@@ -370,7 +487,23 @@ impl AudioThread {
             loop {
                 match self.rx.try_recv() {
                     Ok(Ctl::Settings(s)) => self.apply(*s),
-                    Ok(Ctl::Stop) | Err(TryRecvError::Disconnected) => return,
+                    Ok(Ctl::StartRecording(r)) => self.start_recording(*r),
+                    Ok(Ctl::StopRecording) => self.pipe.stop_recording(Ended::User),
+                    Ok(Ctl::SavePreroll(r)) => {
+                        if let Err(e) = self.pipe.save_preroll(*r) {
+                            self.pipe.report_error(format!("Couldn't save the last minute: {e}"));
+                        }
+                    }
+                    Ok(Ctl::Play(r)) => {
+                        self.pipe.stop_recording(Ended::User);
+                        self.pipe.reset_chain();
+                        self.player = Some(Player::new(*r));
+                    }
+                    Ok(Ctl::StopPlayback) => self.stop_playback(),
+                    Ok(Ctl::Stop) | Err(TryRecvError::Disconnected) => {
+                        self.pipe.stop_recording(Ended::Shutdown);
+                        return;
+                    }
                     Err(TryRecvError::Empty) => break,
                 }
             }
@@ -395,9 +528,9 @@ impl AudioThread {
         let reopen = s.enabled != self.settings.enabled
             || s.input_device != self.settings.input_device
             || s.output_device != self.settings.output_device;
-        if s.dsp != self.settings.dsp {
-            self.chain.set_settings(s.dsp.clone());
-        }
+        self.pipe.set_dsp(s.dsp.clone());
+        self.pipe.set_channel(s.channel);
+        self.pipe.set_preroll(s.recording.preroll_s);
         self.settings = s;
         if reopen {
             self.close(None);
@@ -406,24 +539,71 @@ impl AudioThread {
     }
 
     fn close(&mut self, error: Option<String>) {
+        self.pipe.stop_recording(Ended::DeviceLost);
+        self.stop_playback();
         self.streams = None;
+        let last_recording = self.last_rec.clone();
         self.set_status(|st| {
-            *st = AudioStatus { error, ..AudioStatus::default() };
+            *st = AudioStatus { error, last_recording, ..AudioStatus::default() };
         });
+    }
+
+    fn stop_playback(&mut self) {
+        if self.player.take().is_some() {
+            self.pipe.reset_chain();
+        }
+    }
+
+    fn start_recording(&mut self, mut req: RecordRequest) {
+        if self.streams.is_none() {
+            self.pipe.report_error("The audio isn't running".into());
+            return;
+        }
+        if self.player.is_some() {
+            self.pipe.report_error("Stop playback before recording".into());
+            return;
+        }
+        if req.max_s.is_none() && self.settings.recording.max_minutes > 0 {
+            req.max_s = Some(f64::from(self.settings.recording.max_minutes) * 60.0);
+        }
+        if let Err(e) = self.pipe.start_recording(req) {
+            log::warn!("recording: {e}");
+            self.pipe.report_error(e);
+        }
     }
 
     fn open(&mut self) {
         match open_streams(&self.settings, std::thread::current()) {
             Ok(s) => {
-                log::info!("audio: {} ({} Hz) -> {} ({} Hz)", s.input, s.in_rate, s.output, s.out_rate);
-                self.in_rs = Resampler::new(f64::from(s.in_rate), f64::from(RATE));
-                self.out_rs = Resampler::new(f64::from(RATE), f64::from(s.out_rate));
-                self.drift = DriftControl::new(OUT_TARGET_S);
-                self.at48.clear();
-                self.gain = 0.0;
+                log::info!(
+                    "audio: {} ({} Hz, {} ch, {}) -> {} ({} Hz)",
+                    s.input,
+                    s.in_rate,
+                    s.in_channels,
+                    s.in_format,
+                    s.output,
+                    s.out_rate
+                );
+                self.pipe.set_device(DeviceFormat {
+                    host: cpal::default_host().id().name().to_string(),
+                    name: s.input.clone(),
+                    rate: s.in_rate,
+                    channels: s.in_channels,
+                    sample_format: s.in_format.clone(),
+                });
+                self.out = OutStage::new(s.out_rate);
                 let (input, output) = (s.input.clone(), s.output.clone());
+                let input_format = Some((s.in_rate, s.in_channels));
+                let last_recording = self.last_rec.clone();
                 self.set_status(|st| {
-                    *st = AudioStatus { running: true, input, output, ..AudioStatus::default() };
+                    *st = AudioStatus {
+                        running: true,
+                        input,
+                        output,
+                        input_format,
+                        last_recording,
+                        ..AudioStatus::default()
+                    };
                 });
                 self.streams = Some(s);
             }
@@ -437,56 +617,48 @@ impl AudioThread {
         }
     }
 
-    /// Moves everything the input has delivered through the chain.
+    /// Moves everything the input has delivered through the chain (or, while
+    /// a file plays, keeps the speakers fed from the file).
     fn pump(&mut self) {
         let Some(st) = self.streams.as_mut() else { return };
-        loop {
-            let n = st.in_cons.pop_slice(&mut self.scratch);
-            if n == 0 {
-                break;
-            }
-            for v in &self.scratch[..n] {
-                self.in_peak = self.in_peak.max(v.abs());
-            }
-            self.in_rs.process(&self.scratch[..n], &mut self.at48);
-        }
-
         let muted = self.shared.muted.load(Ordering::Relaxed);
         let target_gain = if muted { 0.0 } else { volume_gain(self.settings.volume) };
-        // 10 ms fades for mute and volume changes.
-        let fade = 1.0 / (0.01 * RATE as f32);
-        let blocks = self.at48.len() / BLOCK;
-        for b in 0..blocks {
-            let block = &mut self.at48[b * BLOCK..(b + 1) * BLOCK];
-            let t0 = Instant::now();
-            self.chain.process(block);
-            self.busy += t0.elapsed();
-            for s in block.iter_mut() {
-                self.gain += (target_gain - self.gain).clamp(-fade * 2.0, fade * 2.0);
-                *s = (*s * self.gain).clamp(-1.0, 1.0);
+        if let Some(player) = self.player.as_mut() {
+            // The sound card's input is discarded while a file plays.
+            while st.in_cons.pop_slice(&mut self.scratch) > 0 {}
+            let target = (OUT_TARGET_S * f64::from(st.out_rate)) as usize;
+            let mut block = [0.0f32; BLOCK];
+            let mut more = true;
+            while more && st.out_prod.occupied_len() < target {
+                more = player.next_block(&mut block);
+                self.pipe.process_block(&mut block, player.process());
+                self.out.push(&mut block, target_gain, st, false);
             }
-
-            let fill_s = st.out_prod.occupied_len() as f64 / f64::from(st.out_rate);
-            if fill_s > OUT_TARGET_S + 0.05 {
-                // Far too much queued (input arrived while the devices were
-                // opening, or the output stalled): drop this block rather
-                // than let the delay build up. The trim only handles drift.
-                continue;
+            if !more {
+                self.player = None;
+                self.pipe.reset_chain();
             }
-            let trim = self.drift.update(fill_s, BLOCK as f64 / f64::from(RATE));
-            self.out_rs.set_ratio(f64::from(RATE) * (1.0 + trim), f64::from(st.out_rate));
-            self.out_buf.clear();
-            self.out_rs.process(block, &mut self.out_buf);
-            st.out_prod.push_slice(&self.out_buf);
+        } else {
+            loop {
+                let n = st.in_cons.pop_slice(&mut self.scratch);
+                if n == 0 {
+                    break;
+                }
+                self.pipe.push_device(&self.scratch[..n]);
+            }
+            let out = &mut self.out;
+            self.pipe.run(|block| out.push(block, target_gain, st, true));
         }
-        self.at48.drain(..blocks * BLOCK);
 
+        if let Some(r) = self.pipe.take_result() {
+            self.last_rec = Some(r);
+        }
         let since = self.stats_at.elapsed();
         if since >= Duration::from_millis(100) {
             let db = |p: f32| 20.0 * p.max(1e-6).log10();
             let out_peak = f32::from_bits(st.out_peak.swap(0, Ordering::Relaxed));
             let latency_ms = 1000.0
-                * (self.chain.latency() as f64 / f64::from(RATE)
+                * (self.pipe.latency() as f64 / f64::from(RATE)
                     + st.out_prod.occupied_len() as f64 / f64::from(st.out_rate)
                     + 0.02) as f32;
             let status = AudioStatus {
@@ -494,15 +666,18 @@ impl AudioThread {
                 input: st.input.clone(),
                 output: st.output.clone(),
                 error: None,
-                input_db: db(self.in_peak),
+                input_db: db(self.pipe.take_peak()),
                 output_db: db(out_peak),
                 underruns: u64::from(st.underruns.load(Ordering::Relaxed)),
                 latency_ms,
-                dsp_load: 100.0 * self.busy.as_secs_f32() / since.as_secs_f32(),
+                dsp_load: 100.0 * self.pipe.take_busy().as_secs_f32() / since.as_secs_f32(),
+                input_format: Some((st.in_rate, st.in_channels)),
+                recording: self.pipe.recording(),
+                last_recording: self.last_rec.clone(),
+                playing: self.player.as_ref().map(Player::status),
+                preroll_s: self.pipe.preroll_s() as f32,
             };
             self.set_status(|s| *s = status);
-            self.in_peak = 0.0;
-            self.busy = Duration::ZERO;
             self.stats_at = Instant::now();
         }
     }
@@ -524,6 +699,8 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
     let in_cfg = in_dev.default_input_config().map_err(|e| format!("{in_name}: {e}"))?;
     let out_cfg = out_dev.default_output_config().map_err(|e| format!("{out_name}: {e}"))?;
     let in_rate = in_cfg.sample_rate();
+    let in_channels = in_cfg.channels();
+    let in_format = in_cfg.sample_format().to_string();
     let out_rate = out_cfg.sample_rate();
 
     let failed = Arc::new(AtomicBool::new(false));
@@ -533,7 +710,7 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
     // Half a second each way: plenty for any stall we'd want to ride out.
     // Each attempt gets fresh buffers: a failed attempt consumes its half.
     let make_input = |sc: cpal::StreamConfig| {
-        let (prod, cons) = HeapRb::<f32>::new(in_rate as usize / 2).split();
+        let (prod, cons) = HeapRb::<f32>::new(in_rate as usize * usize::from(in_channels.max(1)) / 2).split();
         build_input(&in_dev, &in_cfg, sc, prod, audio_thread.clone(), Arc::clone(&failed)).map(|s| (s, cons))
     };
     let (input, in_cons) = with_fallback(&in_cfg, make_input).map_err(|e| format!("{in_name}: {e}"))?;
@@ -561,6 +738,8 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
         in_cons,
         out_prod,
         in_rate,
+        in_channels,
+        in_format,
         out_rate,
         failed,
         underruns,
@@ -618,20 +797,24 @@ fn build_input(
         f32: FromSample<T>,
     {
         let ch = usize::from(cfg.channels).max(1);
-        let mut mono = Vec::with_capacity(4096);
+        let mut buf = Vec::with_capacity(8192);
         dev.build_input_stream(
             cfg,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                mono.clear();
-                // Average the channels: the DigiRig is mono, and a stereo
-                // card carries the same audio on both.
-                mono.extend(data.chunks(ch).map(|f| {
-                    let v = f.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / ch as f32;
+                buf.clear();
+                // Whole frames, all channels: the audio thread picks the
+                // channel (and the recorder keeps them all).
+                let whole = data.len() / ch * ch;
+                buf.extend(data[..whole].iter().map(|s| {
+                    let v = f32::from_sample(*s);
                     // A misbehaving driver mustn't feed NaNs into the NR
                     // state, which would never recover.
                     if v.is_finite() { v.clamp(-2.0, 2.0) } else { 0.0 }
                 }));
-                prod.push_slice(&mono);
+                // Only whole frames go in, so the channels stay in step.
+                if prod.vacant_len() >= buf.len() {
+                    prod.push_slice(&buf);
+                }
                 wake.unpark();
             },
             move |e| {

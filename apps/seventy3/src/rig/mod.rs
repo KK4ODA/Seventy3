@@ -77,6 +77,11 @@ pub struct RigState {
     pub high_cut: Option<u8>,
     pub low_cut: Option<u8>,
     pub power_w: Option<u16>,
+    /// Receive settings (AGC, NR, NB, preamp...) from the last
+    /// `read_settings`; "unknown" where the rig didn't answer.
+    pub settings: std::collections::BTreeMap<String, String>,
+    /// When the last `read_settings` finished.
+    pub settings_read: Option<Instant>,
     /// Most recent problem, for the status bar.
     pub error: Option<String>,
 }
@@ -102,6 +107,8 @@ pub enum RigCommand {
     },
     /// End a tune early (also restores power and mode).
     TuneStop,
+    /// Read the receive settings once (for recording metadata).
+    ReadSettings,
     Shutdown,
 }
 
@@ -152,6 +159,12 @@ impl RigHandle {
 
     pub fn tune_stop(&self) {
         self.send(RigCommand::TuneStop);
+    }
+
+    /// Reads AGC, NR, NB, preamp, attenuator, RF and AF gain; the answers
+    /// land in `state().settings`.
+    pub fn read_settings(&self) {
+        self.send(RigCommand::ReadSettings);
     }
 }
 
@@ -234,11 +247,14 @@ enum Query {
     HighCut,
     LowCut,
     Power,
+    /// One of `cmd::SETTINGS`.
+    Setting(usize),
 }
 
 impl Query {
     fn command(self) -> &'static str {
         match self {
+            Query::Setting(i) => cmd::SETTINGS[i].1,
             Query::Id => cmd::READ_ID,
             Query::Status => cmd::READ_STATUS,
             Query::FreqB => cmd::READ_FREQ_B,
@@ -274,6 +290,8 @@ struct Session<'a> {
     ptt: bool,
     ptt_since: Option<Instant>,
     tune: Option<TuneJob>,
+    /// Settings still to read (indices into `cmd::SETTINGS`).
+    settings_to_read: std::collections::VecDeque<usize>,
 }
 
 /// A tune in progress.
@@ -315,6 +333,7 @@ impl<'a> Session<'a> {
             ptt: false,
             ptt_since: None,
             tune: None,
+            settings_to_read: std::collections::VecDeque::new(),
         }
     }
 
@@ -343,6 +362,7 @@ impl<'a> Session<'a> {
                     Ok(RigCommand::Ptt(on)) => ptt = Some(on),
                     Ok(RigCommand::Tune { power_w, mode, duration }) => tune = Some((power_w, mode, duration)),
                     Ok(RigCommand::TuneStop) => tune_stop = true,
+                    Ok(RigCommand::ReadSettings) => self.settings_to_read = (0..cmd::SETTINGS.len()).collect(),
                     Ok(RigCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
                         self.unkey_for_exit();
                         return Exit::Shutdown;
@@ -549,11 +569,18 @@ impl<'a> Session<'a> {
             }
             self.tx0_probe = None;
         }
-        if let Some((_, sent)) = self.pending {
+        if let Some((q, sent)) = self.pending {
             if sent.elapsed() < ANSWER_TIMEOUT {
                 return Ok(());
             }
             self.pending = None;
+            if let Query::Setting(i) = q {
+                self.setting_unknown(i);
+            }
+        }
+        // Settings reads go first, one at a time, between status polls.
+        if let Some(i) = self.settings_to_read.pop_front() {
+            return self.query(Query::Setting(i));
         }
         let now = Instant::now();
         if now < self.next_poll {
@@ -571,6 +598,14 @@ impl<'a> Session<'a> {
             _ => Query::Status,
         };
         self.query(q)
+    }
+
+    fn setting_unknown(&mut self, i: usize) {
+        let mut s = lock(self.state);
+        s.settings.insert(cmd::SETTINGS[i].0.to_string(), "unknown".into());
+        if self.settings_to_read.is_empty() {
+            s.settings_read = Some(Instant::now());
+        }
     }
 
     /// Splits incoming bytes into `;`-terminated frames and applies them.
@@ -652,6 +687,12 @@ impl<'a> Session<'a> {
             }
             Answer::HighCut(i) => s.high_cut = Some(i),
             Answer::LowCut(i) => s.low_cut = Some(i),
+            Answer::Setting(key, value) => {
+                s.settings.insert(key.to_string(), value);
+                if self.settings_to_read.is_empty() {
+                    s.settings_read = Some(now);
+                }
+            }
             Answer::Power(w) => {
                 s.power_w = Some(w);
                 if self.tune.is_some() {
@@ -662,6 +703,14 @@ impl<'a> Session<'a> {
                     (self.notify)();
                     return;
                 }
+            }
+            Answer::Rejected if matches!(query, Some((Query::Setting(_), _))) => {
+                drop(s);
+                if let Some((Query::Setting(i), _)) = query {
+                    self.setting_unknown(i);
+                }
+                (self.notify)();
+                return;
             }
             Answer::Rejected => {
                 let last = self.last_written.as_ref().map(|(c, _)| c.as_str());
@@ -734,6 +783,27 @@ mod tests {
             s.connected && s.freq_hz == 14_285_000 && s.rig_id == Some(protocol::TS480_ID)
         });
         assert_eq!(rig.state().mode, Some(Mode::Usb));
+    }
+
+    #[test]
+    fn reads_the_receive_settings_once() {
+        let (rig, _shared) = sim_handle(fast());
+        wait_for("connect", || rig.state().connected);
+        assert!(rig.state().settings_read.is_none());
+        rig.read_settings();
+        wait_for("settings", || rig.state().settings_read.is_some());
+        let s = rig.state().settings;
+        assert_eq!(s.len(), cmd::SETTINGS.len());
+        assert_eq!(s["preamp"], "on");
+        assert_eq!(s["attenuator"], "off");
+        assert_eq!(s["nr"], "off");
+        assert_eq!(s["rf_gain"], "255");
+        assert_eq!(s["af_gain"], "100");
+        assert_eq!(s["agc"], "005");
+        assert_eq!(s["beat_cancel"], "unknown", "the simulator rejects BC;");
+        // Polling carries on afterwards.
+        rig.set_freq(7_100_000);
+        wait_for("retune", || rig.state().freq_hz == 7_100_000);
     }
 
     #[test]

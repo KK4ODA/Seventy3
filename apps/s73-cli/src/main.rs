@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use s73_dsp::blocks::Resampler;
 use s73_dsp::chain::{BLOCK, Chain, RATE};
 use s73_dsp::params::{Issue, Params, Severity};
 use s73_dsp::profile::{self, Profile, Validated};
@@ -223,14 +222,7 @@ struct Processed {
 /// Runs the chain over a file, exactly as the live engine does.
 fn process_file(v: &Validated, input: &Path, o: &Options) -> Result<Processed, String> {
     let audio = wav::read(input)?;
-    let mono = audio.mono(o.channel);
-    let x = if audio.rate == RATE {
-        mono
-    } else {
-        let mut out = Vec::with_capacity(mono.len() * RATE as usize / audio.rate.max(1) as usize + 16);
-        Resampler::new(f64::from(audio.rate), f64::from(RATE)).process(&mono, &mut out);
-        out
-    };
+    let x = audio.mono_48k(o.channel);
     let n = x.len();
     let mut y = x;
     y.resize(n.div_ceil(BLOCK) * BLOCK, 0.0);
