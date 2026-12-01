@@ -56,6 +56,9 @@ pub struct DisplaySettings {
     pub band_plan: bool,
     /// The operator's licence class, highlighted in the band plan.
     pub licence_class: Option<crate::bandplan::LicenceClass>,
+    /// Divide out the hump the rig's first IF puts around the dial (see
+    /// `dsp::flatten`).
+    pub flatten_hump: bool,
 }
 
 impl Default for DisplaySettings {
@@ -72,6 +75,7 @@ impl Default for DisplaySettings {
             spectrum_fraction: 0.32,
             band_plan: true,
             licence_class: None,
+            flatten_hump: true,
         }
     }
 }

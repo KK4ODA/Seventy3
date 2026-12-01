@@ -49,7 +49,15 @@ pub struct SynthSource {
     start: Instant,
     produced: u64,
     gain_scale: f32,
+    /// The rig's IF hump (see `dsp::flatten`): noise through two one-pole
+    /// low-passes, moved up to the IF centre.
+    hump: [Complex32; 2],
+    hump_phase: f64,
 }
+
+/// The demo IF hump: about 8 dB above the floor at its peak, a few kHz wide.
+const HUMP_HZ: f64 = 6_000.0;
+const HUMP_AMP: f32 = 2.3;
 
 impl SynthSource {
     pub fn new(settings: &SdrSettings, tuner_hz: u32, rig: Arc<SimShared>) -> Self {
@@ -78,6 +86,8 @@ impl SynthSource {
             start: Instant::now(),
             produced: 0,
             gain_scale: 1.0,
+            hump: [Complex32::default(); 2],
+            hump_phase: 0.0,
         };
         let _ = s.set_gain(settings.gain_tenths_db);
         s
@@ -217,11 +227,21 @@ impl IqSource for SynthSource {
         out.clear();
         out.resize(n, Complex32::default());
         let noise = NOISE_AMP * self.gain_scale;
+        let k = (1.0 - (-TAU * HUMP_HZ / self.fs).exp()) as f32;
+        let mut ph = Complex32::from_polar(1.0, self.hump_phase as f32);
+        let w = TAU * (self.truth.if_center_hz - self.tuner_hz) / self.fs;
+        let rot = Complex32::from_polar(1.0, w as f32);
         for s in out.iter_mut() {
             let a = (self.rng.f64() + self.rng.f64() - 1.0) as f32;
             let b = (self.rng.f64() + self.rng.f64() - 1.0) as f32;
-            *s = Complex32::new(a, b) * noise;
+            let c = (self.rng.f64() + self.rng.f64() - 1.0) as f32;
+            let d = (self.rng.f64() + self.rng.f64() - 1.0) as f32;
+            self.hump[0] += (Complex32::new(c, d) - self.hump[0]) * k;
+            self.hump[1] += (self.hump[0] - self.hump[1]) * k;
+            *s = (Complex32::new(a, b) + self.hump[1] * ph * HUMP_AMP) * noise;
+            ph *= rot;
         }
+        self.hump_phase = (self.hump_phase + w * out.len() as f64) % TAU;
 
         let dial = self.rig.freq_hz.load(Ordering::Relaxed) as f64;
         let t = self.wall_time();

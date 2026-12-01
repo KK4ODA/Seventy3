@@ -19,6 +19,7 @@ use crate::bands::{BANDS, Band, band_for};
 use crate::calibrate;
 use crate::config::{BandMemory, Palette, Settings};
 use crate::demo;
+use crate::dsp::flatten::Flattener;
 use crate::dsp::spectrum::{MAX_ZOOM, SpectrumFrame};
 use crate::pota::{SpotFeed, now_unix};
 use crate::rig::protocol::Mode;
@@ -106,6 +107,8 @@ pub struct App {
     trace_ref: f64,
     line_acc: Vec<f32>,
     line_count: u32,
+    /// Learns and divides out the rig's IF hump.
+    flattener: Flattener,
     floor_est: Option<f32>,
     colors_applied: (Palette, f32, f32),
     /// (start of this second, frames so far, frames in the last second)
@@ -294,6 +297,7 @@ impl App {
             trace: Trace::default(),
             trace_ref: 0.0,
             line_acc: Vec::new(),
+            flattener: Flattener::default(),
             line_count: 0,
             floor_est: None,
             colors_applied: (Palette::Classic, f32::NAN, f32::NAN),
@@ -468,9 +472,17 @@ impl App {
         let frames: Vec<SpectrumFrame> = self.sdr.take_frames();
         let paused = rig.transmitting && self.settings.display.pause_on_tx;
         let d = self.settings.display.clone();
-        for frame in frames {
+        let fps = if self.fps_est > 1.0 { self.fps_est } else { self.settings.sdr.frames_per_sec.max(1.0) };
+        for mut frame in frames {
             self.frames_this_sec.1 += 1;
             self.feed_mode_calibration(&frame, rig);
+            if d.flatten_hump {
+                // Not from our own transmission, which the IF tap also sees.
+                if !rig.transmitting {
+                    self.flattener.learn(&frame, 1.0 / fps);
+                }
+                self.flattener.apply(&mut frame);
+            }
             if self.waterfall.generation != frame.generation || self.waterfall.width() != frame.db.len() {
                 self.waterfall.reset(frame.db.len(), frame.generation, frame.start_hz, frame.col_hz);
                 self.trace = Trace {

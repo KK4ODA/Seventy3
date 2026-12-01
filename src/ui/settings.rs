@@ -361,6 +361,14 @@ fn display_tab(ui: &mut Ui, s: &mut Settings) {
         ui.checkbox(&mut d.pause_on_tx, "Pause the waterfall while transmitting");
         ui.end_row();
 
+        ui.label("");
+        ui.checkbox(&mut d.flatten_hump, "Flatten the hump around the dial").on_hover_text(
+            "On quiet bands the rig's first IF raises the noise in a broad hump centred on the dial \
+             that doesn't move when you tune. Seventy3 learns its shape while the span is 60 kHz or \
+             wider (a few seconds) and divides it out at every zoom.",
+        );
+        ui.end_row();
+
         ui.label("Band plan");
         ui.checkbox(&mut d.band_plan, "US privileges by licence class, above the spectrum");
         ui.end_row();
