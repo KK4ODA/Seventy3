@@ -58,3 +58,44 @@ pub fn speechlike(fs: f64, n: usize, seed: u64) -> (Vec<f32>, Vec<bool>) {
     }
     (out, active)
 }
+
+/// Log kurtosis ratio (Uemura et al.) of the power spectra of `y` against
+/// `x` (48 kHz), 300-2600 Hz, each bin scaled to its mean power: about 0 for
+/// noise that keeps its character, large for "musical" noise (isolated
+/// tones popping up and down, the "R2D2" sound of spectral noise reduction).
+pub fn musical_noise(x: &[f32], y: &[f32]) -> f64 {
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex64;
+    let kurt = |v: &[f32]| {
+        let n = 1024;
+        let fft = FftPlanner::<f64>::new().plan_fft_forward(n);
+        let (lo, hi) = (300 * n / 48_000, 2600 * n / 48_000);
+        let mut cols: Vec<Vec<f64>> = vec![Vec::new(); hi - lo];
+        let mut a = 0;
+        while a + n <= v.len() {
+            let mut b: Vec<Complex64> = (0..n)
+                .map(|i| {
+                    let w = 0.5 - 0.5 * (TAU * i as f64 / n as f64).cos();
+                    Complex64::new(f64::from(v[a + i]) * w, 0.0)
+                })
+                .collect();
+            fft.process(&mut b);
+            for (k, c) in cols.iter_mut().enumerate() {
+                c.push(b[lo + k].norm_sqr());
+            }
+            a += n / 2;
+        }
+        let all: Vec<f64> = cols
+            .iter()
+            .flat_map(|c| {
+                let m = c.iter().sum::<f64>() / c.len() as f64;
+                c.iter().map(move |p| p / m)
+            })
+            .collect();
+        let mu = all.iter().sum::<f64>() / all.len() as f64;
+        let m2 = all.iter().map(|p| (p - mu).powi(2)).sum::<f64>() / all.len() as f64;
+        let m4 = all.iter().map(|p| (p - mu).powi(4)).sum::<f64>() / all.len() as f64;
+        m4 / (m2 * m2)
+    };
+    (kurt(y) / kurt(x)).ln()
+}

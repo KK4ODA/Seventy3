@@ -49,7 +49,7 @@ pub struct AudioSettings {
 }
 
 /// Bump when a default changes in a way saved settings should pick up.
-const DEFAULTS_REV: u32 = 1;
+const DEFAULTS_REV: u32 = 2;
 
 impl AudioSettings {
     /// Brings settings saved by an older version up to date, once.
@@ -59,6 +59,11 @@ impl AudioSettings {
             // MMSE and Seventy3's own AGC is off.
             self.dsp.nr2.npe_method = 1;
             self.dsp.agc = false;
+        }
+        if self.defaults_rev < 2 && self.dsp.nr4.smoothing == 0.0 {
+            // 0.2.5: NR4 smooths its gains fully by default (much less
+            // musical noise, measured on real 80 m audio).
+            self.dsp.nr4.smoothing = crate::audio::nr4::Nr4Config::default().smoothing;
         }
         self.defaults_rev = DEFAULTS_REV;
     }
@@ -718,6 +723,22 @@ mod tests {
 
     fn dev(name: &str, usb: bool) -> DeviceInfo {
         DeviceInfo { name: name.into(), usb }
+    }
+
+    #[test]
+    fn nr4_smoothing_moves_to_the_new_default_once() {
+        let mut old = AudioSettings { defaults_rev: 1, ..AudioSettings::default() };
+        old.dsp.nr4.smoothing = 0.0;
+        old.migrate();
+        assert_eq!(old.dsp.nr4.smoothing, 1.0);
+        // A smoothing the user chose is kept, and a second run changes nothing.
+        let mut mine = AudioSettings { defaults_rev: 1, ..AudioSettings::default() };
+        mine.dsp.nr4.smoothing = 0.3;
+        mine.migrate();
+        assert_eq!(mine.dsp.nr4.smoothing, 0.3);
+        mine.dsp.nr4.smoothing = 0.0;
+        mine.migrate();
+        assert_eq!(mine.dsp.nr4.smoothing, 0.0);
     }
 
     #[test]

@@ -592,6 +592,23 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
                 ui.label("");
                 ui.checkbox(&mut d.nr2.ae_filter, "Artifact filter (less \"musical\" noise)");
                 ui.end_row();
+                ui.label("NR2 tuning");
+                ui.checkbox(&mut d.nr2.original, "Original (WDSP's constants, as Thetis)").on_hover_text(
+                    "Off: Seventy3's tuning, measured on real 80 m SSB through a TS-480: a smoother \
+                     background without the chirping \"musical\" noise, and more of the speech kept, \
+                     for about 2 dB less noise removed. On: exactly Thetis's NR2.",
+                );
+                ui.end_row();
+                ui.label("NR2 floor");
+                ui.add_enabled(
+                    !d.nr2.original,
+                    egui::Slider::new(&mut d.nr2.floor_db, -30.0..=-12.0).suffix(" dB").step_by(1.0),
+                )
+                .on_hover_text(
+                    "How far NR2 may turn any part of the sound down. Lower: a quieter background, \
+                     but more chirping in it. Higher: smoother, steadier hiss.",
+                );
+                ui.end_row();
                 ui.label("");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut d.nr2.post2, "Noise post-processing").on_hover_text(
@@ -607,11 +624,17 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
             }
             NrMode::Nr4 => {
                 ui.label("NR4 reduction");
-                ui.add(egui::Slider::new(&mut d.nr4.reduction_db, 0.0..=40.0).suffix(" dB"));
+                ui.add(egui::Slider::new(&mut d.nr4.reduction_db, 0.0..=40.0).suffix(" dB")).on_hover_text(
+                    "How far the noise is pushed down. Around 10 dB keeps the background smooth; \
+                     more brings back the chirping \"musical\" noise.",
+                );
                 ui.end_row();
                 let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0} %", v * 100.0);
                 ui.label("NR4 smoothing");
-                ui.add(egui::Slider::new(&mut d.nr4.smoothing, 0.0..=1.0).custom_formatter(pct));
+                ui.add(egui::Slider::new(&mut d.nr4.smoothing, 0.0..=1.0).custom_formatter(pct)).on_hover_text(
+                    "Smooths the noise reduction across frequency and time: less chirping \
+                     \"musical\" noise. 100 % is the default; Thetis uses 0 %.",
+                );
                 ui.end_row();
                 ui.label("NR4 whitening");
                 ui.add(egui::Slider::new(&mut d.nr4.whitening, 0.0..=1.0).custom_formatter(pct));
