@@ -152,7 +152,7 @@ from this project's release workflow. The previous version is kept as
 The TS-480 up-converts everything it receives to 73.095 MHz using a local
 oscillator above the signal, so the dial frequency always sits at the IF
 centre and the spectrum there is **mirrored**: a station 1 kHz above the dial
-appears 1 kHz below 73.095 MHz. `src/dsp/ifmap.rs` captures that mapping and
+appears 1 kHz below 73.095 MHz. `apps/seventy3/src/dsp/ifmap.rs` captures that mapping and
 the calibration.
 
 The RTL-SDR is tuned about 150 kHz above the IF so its DC spike lands away
@@ -160,20 +160,28 @@ from the dial. Each block of samples then goes through DC removal, a frequency s
 that puts the dial at 0 Hz, un-mirroring, a cascade of halfband decimators
 for zoom, and a Blackman-Harris windowed FFT with 50 % overlap. The output is
 spectrum frames whose axis is simply "Hz from the dial"
-(`src/dsp/spectrum.rs`).
+(`apps/seventy3/src/dsp/spectrum.rs`).
 
-Receive audio (`src/audio/`) runs on its own thread: the input sound card's
+Receive audio runs on its own thread (`crates/s73-audio`): the input sound card's
 samples are resampled to 48 kHz and processed in 10 ms blocks (noise
 blanker → band-pass → auto-notch → NR → AGC), then resampled to the output
 card's rate. A slow control loop trims that resampler so the two cards'
-clocks can't drift the delay or starve the output. NR2 is a port of WDSP's
+clocks can't drift the delay or starve the output. The DSP chain and the noise
+reducers are in `crates/s73-dsp`, shared with the `s73` command-line tool, so
+recordings processed offline sound exactly as they would live. NR2 is a port of WDSP's
 `emnr.c`, NR1 and the auto-notch of `anr.c` and `anf.c`; `tools/wdsp-reference/`
 builds the original C and compares them sample by sample.
 
-The rig thread (`src/rig/`) polls `IF;` ten times a second, coalesces rapid
+The rig thread (`apps/seventy3/src/rig/`) polls `IF;` ten times a second, coalesces rapid
 tuning commands, and owns the transmit safety rules. The demo uses the same
-code paths with a simulated TS-480 (`src/rig/sim.rs`) and a synthetic IF made
-of voice, CW, FT8 and carrier signals (`src/sdr/synth.rs`).
+code paths with a simulated TS-480 (`apps/seventy3/src/rig/sim.rs`) and a synthetic IF made
+of voice, CW, FT8 and carrier signals (`apps/seventy3/src/sdr/synth.rs`).
+
+The repository is a Cargo workspace ([ADR-0002](docs/adr/0002-workspace-and-shared-crates.md)):
+`crates/s73-dsp` (DSP, NR, parameter registry, profiles), `crates/s73-audio`
+(sound cards), `crates/s73-eval` (WAV and offline tooling), `apps/seventy3`
+(this app) and `apps/s73-cli` (the `s73` tool). Design notes are in
+[`docs/design/`](docs/design/) and decisions in [`docs/adr/`](docs/adr/).
 
 ## Building
 
@@ -185,7 +193,14 @@ cargo run --release -- --demo
 ```
 
 ```bash
-cargo test
+cargo test --workspace
+```
+
+The `s73` tool processes recordings with the same engine and checks NR
+profiles (parameters: [`docs/nr-parameters.md`](docs/nr-parameters.md)):
+
+```bash
+cargo run --release -p s73-cli -- process --profile factory:ssb-nr2 --in in.wav --out out.wav
 ```
 
 Settings are saved to `%APPDATA%\Seventy3\config\settings.json`; the log is

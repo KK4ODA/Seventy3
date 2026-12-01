@@ -1,0 +1,19 @@
+[package]
+name = "s73-audio"
+description = "Seventy3's live audio I/O: sound cards in and out around the shared DSP chain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+s73-dsp.workspace = true
+cpal.workspace = true
+ringbuf.workspace = true
+serde.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

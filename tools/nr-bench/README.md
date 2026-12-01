@@ -28,7 +28,7 @@ validation set (four LibriSpeech speakers), at 0, 5, 10 and 15 dB SNR.
 Python 3 with `numpy scipy pesq pystoi` (e.g. in a venv), `ffmpeg`, and:
 
 ```bash
-cargo build --release --example nr_bench
+cargo build --release -p s73-dsp --example nr_bench
 ```
 
 Recordings (mono 48 kHz f32le, e.g. `ffmpeg -i noise.wav -f f32le -ac 1 -ar 48000 noise.f32`)

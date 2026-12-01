@@ -1,0 +1,197 @@
+//! WAV files: PCM 16/24/32-bit integer and 32-bit float, any channel count,
+//! read and written without normalisation or resampling.
+//!
+//! Integer samples are scaled to f32 by a power of two (`i16 / 32768`), so a
+//! 16-bit or 24-bit file read and written back is bit-identical.
+
+use std::path::Path;
+
+/// How the samples are stored in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Encoding {
+    Pcm16,
+    Pcm24,
+    Pcm32,
+    Float32,
+}
+
+impl Encoding {
+    pub fn bits(self) -> u16 {
+        match self {
+            Encoding::Pcm16 => 16,
+            Encoding::Pcm24 => 24,
+            Encoding::Pcm32 | Encoding::Float32 => 32,
+        }
+    }
+
+    fn spec(self, rate: u32, channels: u16) -> hound::WavSpec {
+        hound::WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: self.bits(),
+            sample_format: if self == Encoding::Float32 {
+                hound::SampleFormat::Float
+            } else {
+                hound::SampleFormat::Int
+            },
+        }
+    }
+}
+
+/// Audio read from a file: interleaved samples scaled to -1..1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audio {
+    pub rate: u32,
+    pub channels: u16,
+    pub encoding: Encoding,
+    /// Interleaved, `channels` per frame.
+    pub samples: Vec<f32>,
+}
+
+/// Which channel(s) make the mono signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelSel {
+    /// Average of all channels.
+    #[default]
+    Mix,
+    Left,
+    Right,
+}
+
+impl Audio {
+    pub fn frames(&self) -> usize {
+        self.samples.len() / usize::from(self.channels.max(1))
+    }
+
+    pub fn duration_s(&self) -> f64 {
+        self.frames() as f64 / f64::from(self.rate.max(1))
+    }
+
+    /// One channel (or the average of all).
+    pub fn mono(&self, sel: ChannelSel) -> Vec<f32> {
+        let ch = usize::from(self.channels.max(1));
+        if ch == 1 {
+            return self.samples.clone();
+        }
+        let pick = match sel {
+            ChannelSel::Left => Some(0),
+            ChannelSel::Right => Some(1.min(ch - 1)),
+            ChannelSel::Mix => None,
+        };
+        self.samples
+            .chunks_exact(ch)
+            .map(|f| match pick {
+                Some(i) => f[i],
+                None => f.iter().sum::<f32>() / ch as f32,
+            })
+            .collect()
+    }
+}
+
+/// Reads a WAV file.
+pub fn read(path: &Path) -> Result<Audio, String> {
+    let mut r = hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let spec = r.spec();
+    let err = |e: hound::Error| format!("{}: {e}", path.display());
+    let (encoding, samples) = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, 32) => {
+            (Encoding::Float32, r.samples::<f32>().collect::<Result<Vec<_>, _>>().map_err(err)?)
+        }
+        (hound::SampleFormat::Int, 16) => (
+            Encoding::Pcm16,
+            r.samples::<i16>()
+                .map(|s| s.map(|v| f32::from(v) / 32_768.0))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?,
+        ),
+        (hound::SampleFormat::Int, 24) => (
+            Encoding::Pcm24,
+            r.samples::<i32>()
+                .map(|s| s.map(|v| v as f32 / 8_388_608.0))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?,
+        ),
+        (hound::SampleFormat::Int, 32) => (
+            Encoding::Pcm32,
+            r.samples::<i32>()
+                .map(|s| s.map(|v| (f64::from(v) / 2_147_483_648.0) as f32))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?,
+        ),
+        (f, b) => return Err(format!("{}: unsupported WAV format ({f:?}, {b} bits)", path.display())),
+    };
+    Ok(Audio { rate: spec.sample_rate, channels: spec.channels, encoding, samples })
+}
+
+/// Writes interleaved samples. Integer encodings round and clip to their
+/// range; float32 stores the values as they are (no clipping).
+pub fn write(path: &Path, rate: u32, channels: u16, encoding: Encoding, samples: &[f32]) -> Result<(), String> {
+    let err = |e: hound::Error| format!("{}: {e}", path.display());
+    let mut w = hound::WavWriter::create(path, encoding.spec(rate, channels)).map_err(err)?;
+    match encoding {
+        Encoding::Float32 => {
+            for &v in samples {
+                w.write_sample(v).map_err(err)?;
+            }
+        }
+        Encoding::Pcm16 => {
+            for &v in samples {
+                w.write_sample((v * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16).map_err(err)?;
+            }
+        }
+        Encoding::Pcm24 => {
+            for &v in samples {
+                w.write_sample((v * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32).map_err(err)?;
+            }
+        }
+        Encoding::Pcm32 => {
+            for &v in samples {
+                let x = (f64::from(v) * 2_147_483_648.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0);
+                w.write_sample(x as i32).map_err(err)?;
+            }
+        }
+    }
+    w.finalize().map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join("s73-wav-tests");
+        std::fs::create_dir_all(&d).unwrap();
+        d.join(name)
+    }
+
+    #[test]
+    fn sixteen_bit_round_trips_exactly() {
+        let x: Vec<f32> = (-40..40).map(|i| f32::from(i as i16 * 800) / 32_768.0).collect();
+        let p = tmp("rt16.wav");
+        write(&p, 48_000, 2, Encoding::Pcm16, &x).unwrap();
+        let a = read(&p).unwrap();
+        assert_eq!((a.rate, a.channels, a.encoding), (48_000, 2, Encoding::Pcm16));
+        assert_eq!(a.samples, x);
+        assert_eq!(a.mono(ChannelSel::Left).len(), 40);
+    }
+
+    #[test]
+    fn float_round_trips_exactly_and_keeps_overs() {
+        let x = vec![0.0, 0.25, -1.5, 2.0, 1e-9];
+        let p = tmp("rtf.wav");
+        write(&p, 44_100, 1, Encoding::Float32, &x).unwrap();
+        let a = read(&p).unwrap();
+        assert_eq!(a.samples, x);
+        assert_eq!(a.rate, 44_100);
+    }
+
+    #[test]
+    fn twenty_four_bit_round_trips_exactly() {
+        let x: Vec<f32> = (-100..100).map(|i| (i * 41_943) as f32 / 8_388_608.0).collect();
+        let p = tmp("rt24.wav");
+        write(&p, 96_000, 1, Encoding::Pcm24, &x).unwrap();
+        assert_eq!(read(&p).unwrap().samples, x);
+    }
+}

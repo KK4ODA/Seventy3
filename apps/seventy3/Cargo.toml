@@ -1,0 +1,42 @@
+[package]
+name = "seventy3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Panadapter, waterfall and CAT control for the Kenwood TS-480, fed by an RTL-SDR on the rig's first IF"
+repository.workspace = true
+license.workspace = true
+readme = "../../README.md"
+publish.workspace = true
+# `release-sign` is a maintainer tool; `cargo run` means the app.
+default-run = "seventy3"
+
+[dependencies]
+# UI. wgpu (Direct3D 12 on Windows) is the default renderer; glow (OpenGL) is
+# compiled in as a fallback for machines whose graphics driver rejects wgpu.
+eframe = { version = "0.37", features = ["glow"] }
+egui = "0.37"
+egui_extras = "0.37"
+# Pure-Rust RTL-SDR driver (talks to WinUSB directly; no librtlsdr DLL to ship).
+rtl-sdr-rs = "0.4.3"
+# CAT. No libudev on Linux; we only need to open ports and list their names.
+serialport = { version = "4.10", default-features = false }
+rustfft.workspace = true
+# POTA spots. platform-verifier trusts the Windows certificate store.
+ureq = { version = "3.5", features = ["platform-verifier"] }
+serde.workspace = true
+serde_json.workspace = true
+directories = "6"
+log.workspace = true
+png = "0.18"
+# Updates: releases carry an Ed25519-signed manifest of SHA-256 hashes.
+ed25519-dalek = "3"
+sha2 = "0.11"
+base64 = "0.23"
+getrandom = "0.4"
+# Receive audio: the shared DSP engine and live audio I/O.
+s73-dsp.workspace = true
+s73-audio.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

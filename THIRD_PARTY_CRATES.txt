@@ -11,7 +11,7 @@ Summary:
   MIT License: 215 crate(s)
   ISC License: 24 crate(s)
   Unicode License v3: 20 crate(s)
-  Apache License 2.0: 17 crate(s)
+  Apache License 2.0: 18 crate(s)
   BSD 3-Clause "New" or "Revised" License: 3 crate(s)
   Mozilla Public License 2.0: 3 crate(s)
   Boost Software License 1.0: 2 crate(s)
@@ -25,6 +25,7 @@ Apache License 2.0 (Apache-2.0)
 
 Used by:
   fragile 2.1.0  (by Armin Ronacher <armin.ronacher@active-4.com>)
+  hound 3.5.1  (by Ruud van Asseldonk <dev@veniogames.com>)
 
 
                                  Apache License

@@ -4,6 +4,32 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [Unreleased]
+
+### Added
+
+- **`s73`, a command-line tool** that processes recordings with exactly the
+  DSP engine the app uses (checked bit for bit against 0.2.5), validates NR
+  profiles and prints the parameter schema: `s73 process`, `s73 batch`,
+  `s73 profile list|show|validate|diff|default`, `s73 schema`.
+- **NR profiles and a parameter registry**: every DSP setting is defined once
+  (type, unit, default, recommended range, hard limits, dependencies, effect),
+  and profiles are versioned JSON documents, strictly validated. The
+  parameter reference is in `docs/nr-parameters.md`. Factory profiles: SSB
+  (NR2), SSB gentle (NR4), SSB neural (NR3 + voice guard), SSB Thetis NR2,
+  Bypass.
+- More of the DSP is adjustable through profiles: the noise blanker's
+  isolation time, NR1 and auto-notch LMS settings, NR2's tuning constants and
+  NR4's frame size (defaults unchanged).
+- Noise reduction switches off in FSK (RTTY decoders do better without it);
+  Settings > Audio > Data modes.
+
+### Changed
+
+- The code is now a workspace of shared crates (DSP, audio, offline tooling)
+  and programs (Seventy3, `s73`), the groundwork for Seventy3 Lite.
+  Processing is unchanged.
+
 ## [0.2.5] - 2026-12-01
 
 ### Changed
