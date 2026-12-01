@@ -9,20 +9,51 @@ changes and PTT. The TS-480 still does all the receiving and transmitting.
 Seventy3 shows you the band, steers the radio, and (with a DigiRig) plays
 the rig's audio through the computer with Thetis-style noise reduction.
 
-![Seventy3 in demo mode, 120 kHz of 20 m with POTA spots](docs/screenshot.png)
+The noise reduction is also available for any radio. Three programs are
+released together:
 
-*Demo mode: simulated rig and band, so you can try it without hardware.*
+| | What it's for | Runs on |
+|---|---|---|
+| **Seventy3** | The TS-480 with an RTL-SDR on its IF: panadapter, waterfall, CAT control, POTA spots, and the rig's receive audio with noise reduction | Windows |
+| **Seventy3 Lite** | Any radio's receive audio: the same noise reduction, recording, library and Audio Lab, without the IF tap | Windows, Linux, macOS |
+| **`s73`** | The command line: process, measure and tune noise reduction on recordings, with the same DSP engine | Windows, Linux, macOS |
+
+![Seventy3 in demo mode: 240 kHz of 20 m with the band plan, POTA spots on the panadapter and in the list](docs/screenshot.png)
+
+*Seventy3 in demo mode: a simulated rig and band, so you can try it without hardware.*
 
 **New to Seventy3?** The [Quick Start Guide](docs/Seventy3-Quick-Start.pdf)
-(PDF, 6 pages) walks through setup step by step, with an everyday-use
+(PDF, 7 pages) walks through setup step by step, with an everyday-use
 reference and troubleshooting. It's ready to print or share, and it's also
 attached to every [release](https://github.com/KK4ODA/Seventy3/releases/latest).
 
-**Seventy3 Lite** brings the noise reduction, recording and Audio Lab to
-any radio's receive audio, on Windows, Linux and macOS, without the IF tap:
-see [`docs/lite.md`](docs/lite.md).
+## Downloads
 
-## What it does
+Everything is on the [latest release](https://github.com/KK4ODA/Seventy3/releases/latest).
+There are no installers: each program is a single file.
+
+| File | |
+|---|---|
+| `seventy3.exe` | Seventy3 for Windows (64-bit) |
+| `seventy3-lite.exe` | Seventy3 Lite for Windows (64-bit) |
+| `Seventy3-Lite-x86_64.AppImage` | Seventy3 Lite for Linux (x86-64; Ubuntu 22.04 or newer, or similar) |
+| `Seventy3-Lite-macOS.zip` | Seventy3 Lite for macOS 11 or later (Apple silicon and Intel) |
+| `s73.exe`, `s73-linux-x86_64`, `s73-macos` | The `s73` tool for each system |
+| `Seventy3-Quick-Start.pdf` | The Quick Start Guide for Seventy3 |
+| `release.json`, `release.json.sig` | The signed list of the files and their SHA-256, which the updaters check |
+
+## Status
+
+Version 0.3.0. The panadapter, CAT control and receive audio have been used
+on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
+the recording library, measuring and tuning noise reduction (`s73`), the
+Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.
+These are covered by automated tests and have run on simulated sound cards
+and the built-in simulator, **but not yet on real hardware**: reports of
+how they behave with real radios and sound cards are welcome. What changed
+in each version is in the [changelog](CHANGELOG.md).
+
+## What Seventy3 does
 
 - **Panadapter and waterfall centred on the dial.** Zoom from about 1.6 MHz
   down to 7.5 kHz (under 5 Hz resolution) by decimating the IF in software.
@@ -34,23 +65,17 @@ see [`docs/lite.md`](docs/lite.md).
   use the mouse wheel, or scroll over a digit of the frequency readout.
 - **POTA spots** from `api.pota.app`, listed and drawn on the panadapter.
   Click either one to tune to the spot, mode included.
+- **Band plan strip** above the spectrum, showing where each US licence
+  class may operate.
 - **Transmit from the app.** Hold Space or click PTT; Esc always unkeys. A
   transmit timeout (3 minutes by default) unkeys a stuck PTT, and quitting or
   crashing sends `RX;` before the port closes. While transmitting, the
   waterfall pauses so your own signal on the IF tap doesn't smear the history.
 - **Receive audio with noise reduction.** The rig's audio comes in through a
-  DigiRig (or any USB sound card) and plays through the speakers, through a
-  Thetis-style chain: noise blanker, audio filter, auto-notch, AGC and four
-  noise reducers: **NR1** (WDSP's LMS), **NR2** (WDSP's EMNR spectral NR,
-  checked sample for sample against the original), **NR3** (RNNoise) and
-  **NR4** (libspecbleach). NR2 and NR4 are tuned on real 80 m audio for a
-  smooth background without "musical" chirping (`tools/nr-bench`). Muted
-  while you transmit.
-- **Recording library.** Record the receive audio before and after noise
-  reduction (or the sound card's raw samples, or the IF tap as IQ), with the
-  frequency, mode and radio settings stored alongside; save the last minute
-  after the fact; label recordings and mark noise, speech and clicks for
-  tuning noise reduction later. See [`docs/recordings.md`](docs/recordings.md).
+  DigiRig (or any USB sound card) and plays through the speakers, with the
+  noise reduction, recording and tuning tools described
+  [below](#noise-reduction-recording-and-tuning). Muted while you transmit.
+  Seventy3 can also record the IF tap as IQ alongside the audio.
 - **Tune button** for an external antenna tuner: drops to 20 W (adjustable)
   in AM, sends a carrier for up to 10 s, then restores your power and mode.
 - **Calibration** for the RTL-SDR's crystal error and the rig's offsets.
@@ -65,17 +90,71 @@ see [`docs/lite.md`](docs/lite.md).
 - **Signed automatic updates.** Seventy3 checks for a new version daily and
   installs it with one click (never while you're transmitting).
 
-## Status
+## Noise reduction, recording and tuning
 
-Version 0.3.0. The panadapter, CAT control and receive audio have been used
-on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
-the recording library, measuring and tuning noise reduction (`s73`), the
-Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.
-These are covered by automated tests and have run on simulated sound cards
-and the built-in simulator, **but not yet on real hardware**: reports of
-how they behave with real radios and sound cards are welcome.
+These are in both Seventy3 and Seventy3 Lite, and share one library of
+recordings and profiles (in `Documents/Seventy3`).
 
-## Hardware
+- **A Thetis-style receive chain**: noise blanker, audio filter, auto-notch,
+  AGC and four noise reducers: **NR1** (WDSP's LMS), **NR2** (WDSP's EMNR
+  spectral NR, checked sample for sample against the original), **NR3**
+  (RNNoise, by default with NR2 as a voice guard) and **NR4** (libspecbleach). NR2 and
+  NR4 are tuned on real 80 m audio for a smooth background without "musical"
+  chirping (`tools/nr-bench`). By default noise reduction switches off in
+  FSK, where RTTY decoders do better without it.
+- **NR profiles**: complete, versioned sets of settings. The factory
+  profiles are SSB (NR2), SSB gentle (NR4), SSB neural (NR3 + voice guard),
+  SSB Thetis NR2 and Bypass. Save your own, compare any two, roll back to an
+  earlier version, and have the profile chosen by band and mode. Every
+  parameter is listed in [`docs/nr-parameters.md`](docs/nr-parameters.md).
+- **Recording.** REC records the receive audio before and after noise
+  reduction, sample-aligned (or the sound card's raw samples, or only what
+  you hear), with the frequency, mode, radio settings and every DSP setting
+  stored alongside. **Last min** saves the minute before you pressed it.
+  Recording never makes the audio wait for the disk, and survives a crash
+  with at most a second lost. See [`docs/recordings.md`](docs/recordings.md).
+- **Recording library**: search and filter, play a recording as recorded or
+  through the current noise reduction, and mark stretches (noise only,
+  speech, CW, impulse noise) on the waveform or have them suggested. Drop
+  WAV files on the window to import them.
+- **Audio Lab**: a stretch of a recording as it is and through two
+  settings, switched instantly at the same place and matched for loudness,
+  with spectrograms and measures. Edit settings and hear the change within
+  a fraction of a second, run a blind A/B test, save the result as a
+  profile. See [`docs/audio-lab.md`](docs/audio-lab.md).
+- **Tuning with your recordings**: the tuning wizard tunes a profile on the
+  recordings you've marked, then tells you whether it is better on
+  recordings it wasn't tuned on. Or it prepares a package for an AI coding
+  agent and takes the agent's profile back. See
+  [`docs/ai-tuning.md`](docs/ai-tuning.md).
+- **`s73`** does all of this from the command line, with the same engine
+  (checked bit for bit against the apps): `process` and `batch` recordings
+  through a profile, `eval` profiles on your recordings (noise removed,
+  speech kept, musical noise, and STOI, ESTOI and SI-SDR when there is a
+  clean reference), `mix` test sets from clean speech and your band noise,
+  `optimise` a profile for an objective, and manage profiles and recordings.
+  See [`docs/evaluation.md`](docs/evaluation.md).
+
+## Seventy3 Lite
+
+![Seventy3 Lite playing a weak 80 m SSB station through NR2, with the live spectrogram of the output](docs/lite-screenshot.png)
+
+Seventy3 Lite runs the noise reduction on **any radio's receive audio**: a
+USB sound card interface (DigiRig, SignaLink and the like), the radio's own
+USB audio, a line input, or a WAV file. It has input and output meters, a
+big **BYPASS** (or hold Space) that plays the unprocessed audio in step with
+the processed, a live spectrogram, REC and Last min, and the Library, Audio
+Lab and profiles. Optional read-only CAT (Kenwood and Elecraft serial,
+Hamlib `rigctld`, or flrig) adds the frequency and mode to recordings and
+chooses profiles by band and mode. Lite never transmits and never changes
+the radio.
+
+Download the file for your system from the table above. Lite isn't signed
+with a paid certificate, so each system asks once whether you trust it;
+[`docs/lite.md`](docs/lite.md) shows what to click on Windows, Linux and
+macOS, and how to set up CAT and the loopback test.
+
+## Seventy3 hardware
 
 ```
  TS-480 first IF (73.095 MHz) ──▶ RTL-SDR ──USB──▶ laptop ◀──USB-serial── TS-480 COM port
@@ -139,10 +218,13 @@ About turns this off or checks now). When one is available, a bar offers
 Ed25519 key, and Seventy3 checks that signature and the SHA-256 of the
 download before replacing itself, so it installs nothing that didn't come
 from this project's release workflow. The previous version is kept as
-`seventy3.old.exe` until the new one starts. Releasing is described in
-[docs/releasing.md](docs/releasing.md).
+`seventy3.old.exe` until the new one starts.
 
-## Controls
+Seventy3 Lite updates itself the same way on Windows and as a Linux
+AppImage. On macOS it tells you when a new version is out and links to it.
+Releasing is described in [docs/releasing.md](docs/releasing.md).
+
+## Seventy3 controls
 
 | Action | Does |
 |---|---|
@@ -157,6 +239,24 @@ from this project's release workflow. The previous version is kept as
 | Hold Space | Transmit (can be turned off) |
 | Esc | Stop transmitting or tuning, always |
 | `←` / `→` with Calibrate open | Nudge the display 10 Hz (Shift 100, Ctrl 1) |
+
+## Documentation
+
+- [Quick Start Guide](docs/Seventy3-Quick-Start.pdf): setting up Seventy3
+  and the TS-480, everyday use, troubleshooting
+- [Seventy3 Lite](docs/lite.md): first start on each system, CAT, the
+  loopback test, where files are kept
+- [Recordings](docs/recordings.md): recording, the library, and the
+  recording file format
+- [Audio Lab](docs/audio-lab.md): comparing settings by ear
+- [Evaluating and tuning noise reduction](docs/evaluation.md): `s73`'s
+  datasets, measures, objectives and optimiser
+- [Tuning with your recordings and an AI agent](docs/ai-tuning.md): the
+  tuning wizard and its packages
+- [NR parameters](docs/nr-parameters.md): every DSP setting, its range and
+  its effect
+- [Releasing](docs/releasing.md): the release workflow and signing
+- [Design notes](docs/design/) and [decisions](docs/adr/)
 
 ## How it works
 
@@ -178,7 +278,7 @@ samples are resampled to 48 kHz and processed in 10 ms blocks (noise
 blanker → band-pass → auto-notch → NR → AGC), then resampled to the output
 card's rate. A slow control loop trims that resampler so the two cards'
 clocks can't drift the delay or starve the output. The DSP chain and the noise
-reducers are in `crates/s73-dsp`, shared with the `s73` command-line tool, so
+reducers are in `crates/s73-dsp`, shared by both apps and the `s73` tool, so
 recordings processed offline sound exactly as they would live. NR2 is a port of WDSP's
 `emnr.c`, NR1 and the auto-notch of `anr.c` and `anf.c`; `tools/wdsp-reference/`
 builds the original C and compares them sample by sample.
@@ -189,38 +289,58 @@ code paths with a simulated TS-480 (`apps/seventy3/src/rig/sim.rs`) and a synthe
 of voice, CW, FT8 and carrier signals (`apps/seventy3/src/sdr/synth.rs`).
 
 The repository is a Cargo workspace ([ADR-0002](docs/adr/0002-workspace-and-shared-crates.md)):
-`crates/s73-dsp` (DSP, NR, parameter registry, profiles), `crates/s73-audio`
-(sound cards), `crates/s73-eval` (WAV and offline tooling), `apps/seventy3`
-(this app) and `apps/s73-cli` (the `s73` tool). Design notes are in
-[`docs/design/`](docs/design/) and decisions in [`docs/adr/`](docs/adr/).
+
+| Path | |
+|---|---|
+| `crates/s73-dsp` | The DSP chain, the noise reducers, the parameter registry and profiles |
+| `crates/s73-audio` | Sound cards and the live engine: recording, playback, bypass |
+| `crates/s73-eval` | WAV files, recordings and the library, metrics, datasets, the optimiser |
+| `crates/s73-ui` | Windows both apps share: Library, Audio Lab, profiles, tuning wizard |
+| `crates/s73-app` | Signed updates and logging |
+| `apps/seventy3` | Seventy3 |
+| `apps/seventy3-lite` | Seventy3 Lite |
+| `apps/s73-cli` | The `s73` tool |
 
 ## Building
 
-Requires Rust 1.88 or newer and a C compiler (for libspecbleach). On Linux,
-install the ALSA headers (`libasound2-dev`).
+Requires Rust 1.88 or newer and a C compiler (for libspecbleach and
+RNNoise). On Linux, install the ALSA headers (`libasound2-dev`); on macOS,
+the Xcode command line tools.
+
+Seventy3 in demo mode:
 
 ```bash
 cargo run --release -- --demo
 ```
 
+Seventy3 Lite:
+
+```bash
+cargo run --release -p seventy3-lite
+```
+
+The tests:
+
 ```bash
 cargo test --workspace
 ```
 
-The `s73` tool processes recordings with the same engine and checks NR
-profiles (parameters: [`docs/nr-parameters.md`](docs/nr-parameters.md)):
+The `s73` tool, for example processing a recording through a factory
+profile:
 
 ```bash
 cargo run --release -p s73-cli -- process --profile factory:ssb-nr2 --in in.wav --out out.wav
 ```
 
-and manages the recording library (`s73 recording list|import|repair|suggest`,
-see [`docs/recordings.md`](docs/recordings.md)).
+`tools/package/appimage.sh` packages Lite as an AppImage on Linux, and
+`tools/package/macos-app.sh` builds the macOS app and `s73` for both kinds
+of Mac.
 
-Settings are saved to `%APPDATA%\Seventy3\config\settings.json`; the log is
-`%LOCALAPPDATA%\Seventy3\data\seventy3.log` (`SEVENTY3_LOG=trace` logs every
-CAT command). If the window doesn't appear on an older graphics driver, start
-with `seventy3.exe --opengl`.
+Seventy3's settings are saved to `%APPDATA%\Seventy3\config\settings.json`;
+the log is `%LOCALAPPDATA%\Seventy3\data\seventy3.log` (`SEVENTY3_LOG=trace`
+logs every CAT command). If the window doesn't appear on an older graphics
+driver, start with `seventy3.exe --opengl` (Lite takes `--opengl` too).
+Lite's files are listed in [`docs/lite.md`](docs/lite.md#where-things-are).
 
 ## License
 
