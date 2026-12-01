@@ -497,7 +497,8 @@ mod tests {
     #[test]
     fn parameter_reference_is_current() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/nr-parameters.md");
-        let committed = std::fs::read_to_string(path).unwrap_or_default();
+        // A Windows checkout may have CRLF line endings.
+        let committed = std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n");
         assert!(
             committed == parameters_markdown(),
             "docs/nr-parameters.md is out of date: run `cargo run -p s73-cli -- schema --format markdown > docs/nr-parameters.md`"
