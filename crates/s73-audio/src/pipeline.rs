@@ -587,6 +587,8 @@ impl Pipeline {
     /// inherits the other's noise estimate).
     pub fn reset_chain(&mut self) {
         self.chain = Chain::new(self.dsp.clone());
+        // The bypass's held-back input belongs to the old stream.
+        self.dry.clear();
     }
 
     pub fn latency(&self) -> usize {
@@ -641,12 +643,7 @@ impl Pipeline {
             if self.monitor == Some(MonitorTap::Input) {
                 self.feed_monitor(block);
             }
-            // Keep the input `latency` samples back, to play in step with
-            // the output when bypassed.
-            if self.dry.is_empty() {
-                self.dry.extend(std::iter::repeat_n(0.0, self.chain.latency()));
-            }
-            self.dry.extend(block.iter().copied());
+            self.hold_dry(block);
             let t0 = Instant::now();
             self.chain.process(block);
             self.busy += t0.elapsed();
@@ -656,17 +653,7 @@ impl Pipeline {
                 }
                 r.frames48 += BLOCK as u64;
             }
-            let step = 1.0 / (0.01 * RATE as f32);
-            let target = if self.bypass { 1.0 } else { 0.0 };
-            if self.dry_mix == 0.0 && target == 0.0 {
-                self.dry.drain(..BLOCK.min(self.dry.len()));
-            } else {
-                for v in block.iter_mut() {
-                    let d = self.dry.pop_front().unwrap_or(0.0);
-                    self.dry_mix += (target - self.dry_mix).clamp(-step, step);
-                    *v = *v * (1.0 - self.dry_mix) + d * self.dry_mix;
-                }
-            }
+            self.mix_dry(block);
             if self.monitor == Some(MonitorTap::Output) {
                 self.feed_monitor(block);
             }
@@ -679,13 +666,48 @@ impl Pipeline {
         }
     }
 
+    /// Keeps the chain's input `latency` samples back, to play in step with
+    /// the output when bypassed.
+    fn hold_dry(&mut self, block: &[f32]) {
+        if self.dry.is_empty() {
+            self.dry.extend(std::iter::repeat_n(0.0, self.chain.latency()));
+        }
+        self.dry.extend(block.iter().copied());
+    }
+
+    /// Replaces the processed block with the held-back input as far as the
+    /// bypass is on, moving over 10 ms.
+    fn mix_dry(&mut self, block: &mut [f32]) {
+        let step = 1.0 / (0.01 * RATE as f32);
+        let target = if self.bypass { 1.0 } else { 0.0 };
+        if self.dry_mix == 0.0 && target == 0.0 {
+            self.dry.drain(..block.len().min(self.dry.len()));
+        } else {
+            for v in block.iter_mut() {
+                let d = self.dry.pop_front().unwrap_or(0.0);
+                self.dry_mix += (target - self.dry_mix).clamp(-step, step);
+                *v = *v * (1.0 - self.dry_mix) + d * self.dry_mix;
+            }
+        }
+    }
+
     /// Processes one block from somewhere other than the sound card (file
-    /// playback). The recorder and pre-roll don't see it.
+    /// playback). The recorder and pre-roll don't see it; the bypass and the
+    /// monitor do, as for the sound card. Without the chain (a take played
+    /// as it is) the block is already unprocessed, so the bypass leaves it.
     pub fn process_block(&mut self, block: &mut [f32], through_chain: bool) {
+        if self.monitor == Some(MonitorTap::Input) {
+            self.feed_monitor(block);
+        }
         if through_chain {
+            self.hold_dry(block);
             let t0 = Instant::now();
             self.chain.process(block);
             self.busy += t0.elapsed();
+            self.mix_dry(block);
+        }
+        if self.monitor == Some(MonitorTap::Output) {
+            self.feed_monitor(block);
         }
     }
 
@@ -1004,6 +1026,82 @@ mod tests {
         p.run(|b| more.extend_from_slice(b));
         let jump = more.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
         assert!(jump < 0.1, "{jump}");
+    }
+
+    #[test]
+    fn bypass_and_monitor_work_while_a_file_plays() {
+        let dsp = DspSettings { nr: NrMode::Nr2, ..DspSettings::default() };
+        let lat = Chain::new(dsp.clone()).latency();
+        let x: Vec<f32> = (0..48_000 * 2).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+        let play = |p: &mut Pipeline, through_chain: bool| {
+            let mut out = Vec::new();
+            for c in x.chunks(BLOCK) {
+                let mut b = c.to_vec();
+                p.process_block(&mut b, through_chain);
+                out.extend_from_slice(&b);
+            }
+            out
+        };
+
+        // Through the chain and bypassed: the file, delayed by the chain's
+        // latency, as for the sound card.
+        let mut p = Pipeline::new(dsp.clone(), ChannelSel::Mix, 0);
+        p.set_bypass(true);
+        let out = play(&mut p, true);
+        for i in (48_000..out.len()).step_by(101) {
+            assert!((out[i] - x[i - lat]).abs() < 1e-6, "{i}");
+        }
+        // Back to processed, without a jump.
+        p.set_bypass(false);
+        let mut more = x[..4800].to_vec();
+        for b in more.chunks_mut(BLOCK) {
+            p.process_block(b, true);
+        }
+        let jump = more.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(jump < 0.1, "{jump}");
+
+        // Played as it is (no chain), the bypass changes nothing.
+        let mut p = Pipeline::new(dsp.clone(), ChannelSel::Mix, 0);
+        p.set_bypass(true);
+        assert_eq!(play(&mut p, false), x);
+
+        // The monitor sees the file (input) and what is played (output).
+        let mut p = Pipeline::new(dsp.clone(), ChannelSel::Mix, 0);
+        p.set_monitor(Some(MonitorTap::Input));
+        play(&mut p, true);
+        let seen = p.take_monitor();
+        assert_eq!(seen.len(), RATE as usize, "a second at most");
+        assert_eq!(seen[..], x[..RATE as usize]);
+        let mut p = Pipeline::new(dsp, ChannelSel::Mix, 0);
+        p.set_monitor(Some(MonitorTap::Output));
+        let mut out = Vec::new();
+        for c in x.chunks(BLOCK) {
+            let mut b = c.to_vec();
+            p.process_block(&mut b, true);
+            out.extend_from_slice(&b);
+            assert_eq!(p.take_monitor(), b);
+        }
+        assert!(out.iter().any(|v| v.abs() > 0.01), "the chain passed nothing");
+    }
+
+    #[test]
+    fn a_new_playback_starts_the_bypass_afresh() {
+        let dsp = DspSettings { nr: NrMode::Nr2, ..DspSettings::default() };
+        let lat = Chain::new(dsp.clone()).latency();
+        let mut p = Pipeline::new(dsp, ChannelSel::Mix, 0);
+        p.set_bypass(true);
+        let mut b = vec![0.5f32; BLOCK];
+        for _ in 0..20 {
+            b.fill(0.5);
+            p.process_block(&mut b, true);
+        }
+        // A new file: nothing of the old one leaks out of the bypass.
+        p.reset_chain();
+        let mut first = vec![0.0f32; lat.min(4 * BLOCK) / BLOCK * BLOCK];
+        for c in first.chunks_mut(BLOCK) {
+            p.process_block(c, true);
+        }
+        assert!(first.iter().all(|v| v.abs() < 1e-6), "the old file's audio came through");
     }
 
     #[test]
