@@ -21,8 +21,36 @@ use crate::recording::{SegKind, Split};
 /// Named measures. Missing ones (no segments of the kind) are left out.
 pub type Scores = BTreeMap<String, f64>;
 
+/// Runs the chain over `x` exactly as `s73 process` does: 480-sample
+/// blocks, zero-padded to a whole block; with `align`, moved earlier by the
+/// latency. Same length as `x`. Returns the latency and per-block times
+/// (microseconds).
+pub fn run_chain(params: &Params, x: &[f32], align: bool) -> (Vec<f32>, usize, Vec<f64>) {
+    let n = x.len();
+    let mut y = x.to_vec();
+    y.resize(n.div_ceil(BLOCK) * BLOCK, 0.0);
+    let mut chain = Chain::new(params.to_settings());
+    let latency = chain.latency();
+    let mut times = Vec::with_capacity(y.len() / BLOCK);
+    for b in y.as_chunks_mut::<BLOCK>().0 {
+        let t = Instant::now();
+        chain.process(b);
+        times.push(t.elapsed().as_secs_f64() * 1e6);
+    }
+    let out = if align {
+        let mut a = y[latency.min(y.len())..].to_vec();
+        a.resize(n, 0.0);
+        a
+    } else {
+        y.truncate(n);
+        y
+    };
+    (out, latency, times)
+}
+
 /// Runs the chain over `x`; returns the output moved earlier by the latency
-/// (same length as `x`) and the latency in samples.
+/// (same length as `x`, flushed so the end isn't lost) and the latency in
+/// samples.
 pub fn process(params: &Params, x: &[f32]) -> (Vec<f32>, usize, Vec<f64>) {
     let mut chain = Chain::new(params.to_settings());
     let lat = chain.latency();

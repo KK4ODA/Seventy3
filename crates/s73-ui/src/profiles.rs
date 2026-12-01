@@ -12,7 +12,7 @@ use s73_dsp::params::Params;
 use s73_dsp::profile::{self, Profile};
 use s73_eval::profile_store::{self as store, Stored};
 
-use super::theme;
+use crate::theme;
 
 const BANDS: [&str; 11] = ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m"];
 const MODES: [&str; 6] = ["LSB", "USB", "CW", "AM", "FM", "FSK"];

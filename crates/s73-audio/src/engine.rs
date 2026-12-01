@@ -305,6 +305,8 @@ enum Ctl {
     StopRecording,
     SavePreroll(Box<PrerollRequest>),
     Play(Box<PlayRequest>),
+    PlayTrack(usize),
+    ReplaceTrack(usize, Arc<Vec<f32>>),
     StopPlayback,
     Stop,
 }
@@ -367,6 +369,16 @@ impl AudioEngine {
 
     pub fn stop_playback(&self) {
         self.send(Ctl::StopPlayback);
+    }
+
+    /// Switches to another take of what's playing (crossfaded, same place).
+    pub fn play_track(&self, track: usize) {
+        self.send(Ctl::PlayTrack(track));
+    }
+
+    /// Replaces a take of what's playing (after re-processing).
+    pub fn replace_track(&self, track: usize, samples: Arc<Vec<f32>>) {
+        self.send(Ctl::ReplaceTrack(track, samples));
     }
 
     /// Mutes the speakers (while transmitting), with a short fade.
@@ -507,6 +519,16 @@ impl AudioThread {
                         self.player = Some(Player::new(*r));
                     }
                     Ok(Ctl::StopPlayback) => self.stop_playback(),
+                    Ok(Ctl::PlayTrack(t)) => {
+                        if let Some(p) = self.player.as_mut() {
+                            p.switch(t);
+                        }
+                    }
+                    Ok(Ctl::ReplaceTrack(t, x)) => {
+                        if let Some(p) = self.player.as_mut() {
+                            p.replace(t, x);
+                        }
+                    }
                     Ok(Ctl::Stop) | Err(TryRecvError::Disconnected) => {
                         self.pipe.stop_recording(Ended::Shutdown);
                         return;

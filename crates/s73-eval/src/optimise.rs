@@ -58,7 +58,8 @@ pub struct Check {
     /// The best's score minus the start's, 95 % bootstrap interval.
     pub difference: f64,
     pub difference_ci95: (f64, f64),
-    /// "better", "worse", or "tie" (the interval spans 0).
+    /// "better", "better, but breaks a limit", "worse", or "tie" (the
+    /// interval spans 0). Only "better" means use it.
     pub verdict: String,
 }
 
@@ -466,8 +467,10 @@ pub fn check(val: &[&Item], start: &Params, best: &Params, cfg: &Config) -> Chec
     }
     d.sort_by(f64::total_cmp);
     let ci = (d[d.len() * 25 / 1000], d[d.len() * 975 / 1000]);
-    let verdict = if ci.0 > 0.0 {
+    let verdict = if ci.0 > 0.0 && sc1.feasible {
         "better"
+    } else if ci.0 > 0.0 {
+        "better, but breaks a limit"
     } else if ci.1 < 0.0 {
         "worse"
     } else {

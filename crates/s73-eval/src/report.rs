@@ -182,9 +182,13 @@ pub fn optimise_report(
     match &o.check {
         Some(c) => {
             let what = match c.verdict.as_str() {
-                "better" => "**better than the start** on audio it was not tuned on",
+                "better" => "**better than the start** on audio it was not tuned on: worth using",
+                "better, but breaks a limit" => {
+                    "**better than the start, but it breaks a limit** on audio it was not tuned on: keep the start, \
+                     or tune on more recordings"
+                }
                 "worse" => "**worse than the start** on audio it was not tuned on: keep the start",
-                _ => "**no clear difference** from the start on audio it was not tuned on (a tie)",
+                _ => "**no clear difference** from the start on audio it was not tuned on (a tie): keep the start",
             };
             out.push_str(&format!(
                 "The tuned setting is {what}. Score difference {:+.2} (95 % interval {:+.2} to {:+.2}).\n",
@@ -192,6 +196,16 @@ pub fn optimise_report(
             ));
             if !c.best_score.feasible {
                 out.push_str(&format!("\nOn the checking set it breaks: {}.\n", c.best_score.violations.join("; ")));
+            }
+            for (name, sum) in compared {
+                let sc = crate::objective::score(o.objective, sum, Some(&c.start));
+                let cmp = if sc.value > c.best_score.value { "higher than" } else { "no higher than" };
+                out.push_str(&format!(
+                    "\n`{name}` scores {:.2}{} on the checking set, {cmp} the tuned setting ({:.2}).\n",
+                    sc.value,
+                    if sc.feasible { "" } else { " (breaking a limit)" },
+                    c.best_score.value
+                ));
             }
         }
         None => {

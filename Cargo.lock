@@ -3650,6 +3650,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "s73-ui"
+version = "0.2.5"
+dependencies = [
+ "egui",
+ "egui_extras",
+ "log",
+ "rustfft",
+ "s73-audio",
+ "s73-dsp",
+ "s73-eval",
+ "serde_json",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3833,6 +3847,7 @@ dependencies = [
  "s73-audio",
  "s73-dsp",
  "s73-eval",
+ "s73-ui",
  "serde",
  "serde_json",
  "serialport",

@@ -17,7 +17,7 @@ use s73_audio::{AudioStatus, PlayRequest};
 use s73_eval::recording::{self, CLASSES, Entry, Recording, Role, Scan, SegKind, Segment, Split, Station};
 use s73_eval::writer::Ended;
 
-use super::theme;
+use crate::theme;
 
 /// The longest stretch of a recording loaded for listening and marking.
 const MAX_LOAD_S: f64 = 600.0;
@@ -28,6 +28,8 @@ const RATE: f64 = 48_000.0;
 pub enum Action {
     Play(PlayRequest),
     StopPlayback,
+    /// Open this stretch in the Audio Lab.
+    OpenLab(crate::lab::LabSource),
 }
 
 struct Loaded {
@@ -41,6 +43,8 @@ struct Loaded {
 
 pub struct LibraryUi {
     pub open: bool,
+    /// Open the selected recording in the Lab as soon as it has loaded.
+    pub auto_lab: bool,
     /// Ask for a fresh scan (after a recording ends, say).
     pub rescan_wanted: bool,
     pub station: Station,
@@ -76,6 +80,7 @@ impl Default for LibraryUi {
     fn default() -> Self {
         LibraryUi {
             open: false,
+            auto_lab: false,
             rescan_wanted: true,
             station: Station::default(),
             station_loaded: false,
@@ -794,6 +799,35 @@ impl LibraryUi {
             if let Some(p) = &audio.playing {
                 ui.label(RichText::new(mmss(p.pos_s)).monospace().color(theme::ACCENT));
             }
+            let lab_ok = self.loaded.as_ref().is_some_and(|l| l.role != Role::Processed);
+            let clicked = ui
+                .add_enabled(lab_ok, egui::Button::new("Open in Lab"))
+                .on_hover_text("Compare settings on the selected stretch (or 10 s from the cursor)")
+                .on_disabled_hover_text("Choose the input or as-recorded audio")
+                .clicked();
+            let want = std::mem::take(&mut self.auto_lab);
+            let auto = want && lab_ok;
+            if want && self.loaded.is_none() {
+                // Still loading: try again next frame.
+                self.auto_lab = true;
+            }
+            if (clicked || auto)
+                && let Some(l) = &self.loaded
+            {
+                let region = self.selection.unwrap_or((self.cursor_s, self.cursor_s + 10.0));
+                let name = if rec.labels.title.is_empty() { when(rec) } else { rec.labels.title.clone() };
+                let segments =
+                    rec.labels.segments.iter().filter(|s| !s.suggested).map(|s| (s.start_s, s.end_s, s.kind)).collect();
+                if audio.playing.is_some() {
+                    actions.push(Action::StopPlayback);
+                }
+                actions.push(Action::OpenLab(crate::lab::LabSource {
+                    name,
+                    x: Arc::clone(&l.samples),
+                    segments,
+                    region,
+                }));
+            }
         });
         let Some(l) = &self.loaded else {
             ui.label(RichText::new(if self.load_rx.is_some() { "Loading…" } else { "" }).color(theme::TEXT_DIM));
@@ -813,13 +847,13 @@ impl LibraryUi {
         let n = l.samples.len();
         let start = ((a * RATE) as usize).min(n);
         let end = if b >= f64::MAX / 2.0 { n } else { ((b * RATE) as usize).min(n) };
-        actions.push(Action::Play(PlayRequest {
-            samples: Arc::clone(&l.samples),
+        actions.push(Action::Play(PlayRequest::one(
+            Arc::clone(&l.samples),
             start,
             end,
-            looping: self.looping,
-            process: self.through_nr && self.role != Role::Processed,
-        }));
+            self.looping,
+            self.through_nr && self.role != Role::Processed,
+        )));
     }
 
     /// The waveform with segments, and the segment tools. True if the

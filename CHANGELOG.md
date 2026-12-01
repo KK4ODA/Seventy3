@@ -47,6 +47,11 @@ manifest, so it is what the in-app "What's new" shows.
     tuning set, the trade-offs found, and a check against the start on
     recordings it wasn't tuned on. Reproducible with a seed.
   - `s73 metrics` for one processed file against its clean original.
+- **Audio Lab** (Library > Open in Lab; `docs/audio-lab.md`): a stretch of
+  a recording as it is and through two settings, switched instantly at the
+  same place, loudness-matched, with spectrograms and measures; settings
+  edited live and heard within a fraction of a second; save as profile;
+  export the whole recording (identical to `s73 process`); blind A/B test.
 
 - **`s73`, a command-line tool** that processes recordings with exactly the
   DSP engine the app uses (checked bit for bit against 0.2.5), validates NR

@@ -88,16 +88,27 @@ pub struct RecResult {
     pub duration_s: f64,
 }
 
-/// Plays audio (48 kHz mono) through the chain instead of the sound card.
+/// Plays audio (48 kHz mono) instead of the sound card: one take, or
+/// several sample-aligned takes of the same stretch (the Audio Lab's A, B,
+/// C) that can be switched between without losing the place.
 #[derive(Debug, Clone)]
 pub struct PlayRequest {
-    pub samples: Arc<Vec<f32>>,
+    pub tracks: Vec<Arc<Vec<f32>>>,
+    /// The take playing.
+    pub track: usize,
     /// Region to play, in samples.
     pub start: usize,
     pub end: usize,
     pub looping: bool,
-    /// Through the DSP chain (false: as recorded).
+    /// Through the DSP chain (false: as given).
     pub process: bool,
+}
+
+impl PlayRequest {
+    /// One take.
+    pub fn one(samples: Arc<Vec<f32>>, start: usize, end: usize, looping: bool, process: bool) -> PlayRequest {
+        PlayRequest { tracks: vec![samples], track: 0, start, end, looping, process }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,41 +117,83 @@ pub struct PlayStatus {
     pub len_s: f64,
     pub process: bool,
     pub looping: bool,
+    pub track: usize,
 }
+
+/// Crossfade when switching takes: 15 ms.
+pub const SWITCH_FADE: usize = 720;
+/// Fade at a loop's seam: 5 ms out, 5 ms in.
+const SEAM_FADE: usize = 240;
 
 pub struct Player {
     req: PlayRequest,
     pos: usize,
+    /// Switching: the take faded out, and samples of fade left.
+    fade: Option<(usize, usize)>,
 }
 
 impl Player {
     pub fn new(mut req: PlayRequest) -> Player {
-        req.end = req.end.min(req.samples.len());
+        if req.tracks.is_empty() {
+            req.tracks.push(Arc::new(Vec::new()));
+        }
+        req.track = req.track.min(req.tracks.len() - 1);
+        let len = req.tracks.iter().map(|t| t.len()).min().unwrap_or(0);
+        req.end = req.end.min(len);
         req.start = req.start.min(req.end);
-        Player { pos: req.start, req }
+        Player { pos: req.start, req, fade: None }
     }
 
     pub fn process(&self) -> bool {
         self.req.process
     }
 
+    /// Switches take at the same place, crossfading.
+    pub fn switch(&mut self, track: usize) {
+        if track < self.req.tracks.len() && track != self.req.track {
+            self.fade = Some((self.req.track, SWITCH_FADE));
+            self.req.track = track;
+        }
+    }
+
+    /// Replaces a take (re-processed with new settings), keeping the place.
+    pub fn replace(&mut self, track: usize, samples: Arc<Vec<f32>>) {
+        if track < self.req.tracks.len() {
+            self.req.tracks[track] = samples;
+            let len = self.req.tracks.iter().map(|t| t.len()).min().unwrap_or(0);
+            self.req.end = self.req.end.min(len);
+            self.req.start = self.req.start.min(self.req.end);
+        }
+    }
+
     /// Fills a block; false once the region has played out (not looping).
     pub fn next_block(&mut self, out: &mut [f32]) -> bool {
         let (a, b) = (self.req.start, self.req.end);
-        let mut filled = 0;
-        while filled < out.len() {
+        let cur = Arc::clone(&self.req.tracks[self.req.track]);
+        for o in out.iter_mut() {
             if self.pos >= b {
                 if self.req.looping && b > a {
                     self.pos = a;
                 } else {
-                    out[filled..].fill(0.0);
-                    return false;
+                    *o = 0.0;
+                    continue;
                 }
             }
-            let n = (b - self.pos).min(out.len() - filled);
-            out[filled..filled + n].copy_from_slice(&self.req.samples[self.pos..self.pos + n]);
-            self.pos += n;
-            filled += n;
+            let mut v = cur.get(self.pos).copied().unwrap_or(0.0);
+            if let Some((prev, left)) = self.fade {
+                let r = left as f32 / SWITCH_FADE as f32;
+                let p = self.req.tracks[prev].get(self.pos).copied().unwrap_or(0.0);
+                v = v * (1.0 - r) + p * r;
+                self.fade = (left > 1).then_some((prev, left - 1));
+            }
+            if self.req.looping && b - a > 4 * SEAM_FADE {
+                let edge = (self.pos - a).min(b - 1 - self.pos);
+                if edge < SEAM_FADE {
+                    v *= edge as f32 / SEAM_FADE as f32;
+                }
+            }
+            *o = v;
+            self.pos += 1;
         }
         self.req.looping || self.pos < b
     }
@@ -148,9 +201,10 @@ impl Player {
     pub fn status(&self) -> PlayStatus {
         PlayStatus {
             pos_s: self.pos as f64 / f64::from(RATE),
-            len_s: self.req.samples.len() as f64 / f64::from(RATE),
+            len_s: self.req.tracks[self.req.track].len() as f64 / f64::from(RATE),
             process: self.req.process,
             looping: self.req.looping,
+            track: self.req.track,
         }
     }
 }
@@ -821,16 +875,43 @@ mod tests {
     #[test]
     fn player_loops_a_region() {
         let samples: Arc<Vec<f32>> = Arc::new((0..1000).map(|i| i as f32).collect());
-        let mut pl = Player::new(PlayRequest { samples, start: 100, end: 400, looping: true, process: false });
+        // Short loops aren't faded at the seam.
+        let mut pl = Player::new(PlayRequest::one(samples, 100, 400, true, false));
         let mut b = [0.0; 480];
         assert!(pl.next_block(&mut b));
         assert_eq!(b[0], 100.0);
         assert_eq!(b[299], 399.0);
         assert_eq!(b[300], 100.0);
         let samples: Arc<Vec<f32>> = Arc::new(vec![1.0; 500]);
-        let mut pl = Player::new(PlayRequest { samples, start: 0, end: 9999, looping: false, process: true });
+        let mut pl = Player::new(PlayRequest::one(samples, 0, 9999, false, true));
         assert!(pl.next_block(&mut b));
         assert!(!pl.next_block(&mut b));
         assert_eq!((b[19], b[20]), (1.0, 0.0));
+    }
+
+    #[test]
+    fn switching_takes_keeps_the_place_and_crossfades() {
+        let n = 48_000;
+        let a: Arc<Vec<f32>> = Arc::new((0..n).map(|i| (i as f32 * 0.01).sin()).collect());
+        let b: Arc<Vec<f32>> = Arc::new(a.iter().map(|v| -v).collect());
+        let mut pl = Player::new(PlayRequest {
+            tracks: vec![a.clone(), b.clone()],
+            track: 0,
+            start: 0,
+            end: n,
+            looping: true,
+            process: false,
+        });
+        let mut out = vec![0.0f32; 4800];
+        pl.next_block(&mut out[..2400]);
+        pl.switch(1);
+        pl.next_block(&mut out[2400..]);
+        // Before: take A; after the fade: take B at the same sample index.
+        assert_eq!(out[2000], a[2000]);
+        assert_eq!(out[2400 + SWITCH_FADE + 10], b[2400 + SWITCH_FADE + 10]);
+        // No jump bigger than the signal's own steps (it's a slow sine).
+        let max_step = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(max_step < 0.02, "{max_step}");
+        assert_eq!(pl.status().track, 1);
     }
 }

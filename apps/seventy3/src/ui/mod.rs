@@ -1,12 +1,10 @@
 //! The Seventy3 window.
 
-pub mod library;
 pub mod palette;
 pub mod panadapter;
-pub mod profiles;
 pub mod settings;
 pub mod spots;
-pub mod theme;
+pub use s73_ui::{lab, library, profiles, theme};
 pub mod vfo;
 pub mod waterfall;
 
@@ -56,6 +54,8 @@ pub struct LaunchOptions {
     pub open_library: bool,
     /// Open the NR profiles at start.
     pub open_profiles: bool,
+    /// Open the newest recording in the Audio Lab at start.
+    pub open_lab: bool,
     /// Options to pass on when restarting after an update.
     pub passthrough_args: Vec<String>,
     /// This run was started by an update; say so.
@@ -167,6 +167,7 @@ pub struct App {
     /// An IQ + audio recording whose two halves are still being closed.
     iq_merge: Option<IqMerge>,
     profiles: profiles::ProfilesUi,
+    lab: lab::LabUi,
     /// Band and mode the automatic profile choice last saw.
     auto_profile_seen: Option<(Option<String>, Option<String>)>,
 }
@@ -325,6 +326,7 @@ impl App {
         }
         let open_library = launch.open_library;
         let open_profiles = launch.open_profiles;
+        let launch_lab = launch.open_lab;
         let updater = Updater::spawn(UpdaterConfig { exe: exe.clone(), ..UpdaterConfig::default() }, notify.clone());
         let mut toasts = Vec::new();
         if launch.just_updated {
@@ -377,6 +379,7 @@ impl App {
             library: {
                 let mut l = library::LibraryUi::default();
                 l.open = open_library;
+                l.auto_lab = launch_lab;
                 l
             },
             rec_seen: None,
@@ -389,6 +392,7 @@ impl App {
                 p
             },
             auto_profile_seen: None,
+            lab: lab::LabUi::default(),
         }
     }
 
@@ -1977,10 +1981,38 @@ impl eframe::App for App {
             self.profiles.show(&ctx, &dir, &mut self.settings.audio, band.as_deref(), mode.as_deref());
         }
         let root = self.library_dir();
+        let mut lab_actions = Vec::new();
         for action in self.library.show(&ctx, &root, &audio_status, audio_status.recording.is_some()) {
             match action {
                 library::Action::Play(req) => self.audio.play(req),
                 library::Action::StopPlayback => self.audio.stop_playback(),
+                library::Action::OpenLab(src) => {
+                    // B: the settings in use; C: the factory profile of the
+                    // other main noise reducer.
+                    let dir = s73_eval::profile_store::default_dir();
+                    let current = s73_dsp::params::Params::from_settings(&self.settings.audio.dsp);
+                    let name = match self.profiles.current(&dir, &self.settings.audio) {
+                        Some((n, false)) => n,
+                        _ => format!("Current ({})", self.settings.audio.dsp.nr.label()),
+                    };
+                    let other_id =
+                        if self.settings.audio.dsp.nr == NrMode::Nr2 { "factory:ssb-nr4" } else { "factory:ssb-nr2" };
+                    let other = self.profiles.list(&dir).iter().find(|s| s.profile.id == other_id).cloned();
+                    lab_actions.extend(self.lab.open_with(src, current, &name, other.as_ref()));
+                }
+            }
+        }
+        {
+            let dir = s73_eval::profile_store::default_dir();
+            let list = self.profiles.list(&dir).to_vec();
+            lab_actions.extend(self.lab.show(&ctx, &audio_status, &list, &dir));
+        }
+        for a in lab_actions {
+            match a {
+                lab::Action::Play(req) => self.audio.play(req),
+                lab::Action::Switch(i) => self.audio.play_track(i),
+                lab::Action::Replace(i, x) => self.audio.replace_track(i, x),
+                lab::Action::Stop => self.audio.stop_playback(),
             }
         }
         if check_now {

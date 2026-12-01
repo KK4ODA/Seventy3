@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use s73_dsp::chain::{BLOCK, Chain, RATE};
+use s73_dsp::chain::RATE;
 use s73_dsp::params::{Issue, Params, Severity};
 use s73_dsp::profile::{self, Profile, Validated};
 use s73_eval::recording;
@@ -384,6 +384,11 @@ fn optimise_cmd(args: &[&str]) -> Result<(), String> {
         serde_json::to_string_pretty(&json!({
             "profile": prof_path, "report": out.join("report.md"), "tuned": o.tuned,
             "changes": changes, "check": check, "evaluations": o.trials.len(),
+            "recommendation": match o.check.as_ref().map(|c| c.verdict.as_str()) {
+                Some("better") => "use the tuned profile",
+                Some(_) => "keep the start",
+                None => "unchecked: no checking set",
+            },
         }))
         .unwrap()
     );
@@ -573,26 +578,10 @@ fn process_file(v: &Validated, input: &Path, o: &Options) -> Result<Processed, S
     let audio = wav::read(input)?;
     let x = audio.mono_48k(o.channel);
     let n = x.len();
-    let mut y = x;
-    y.resize(n.div_ceil(BLOCK) * BLOCK, 0.0);
-    let mut chain = Chain::new(v.params.to_settings());
-    let latency = chain.latency();
-    let mut times = Vec::with_capacity(y.len() / BLOCK);
     let t_all = Instant::now();
-    for b in y.as_chunks_mut::<BLOCK>().0 {
-        let t = Instant::now();
-        chain.process(b);
-        times.push(t.elapsed().as_secs_f64() * 1e6);
-    }
+    // The same function the Audio Lab's export uses.
+    let (samples, latency, mut times) = s73_eval::evaluate::run_chain(&v.params, &x, o.align);
     let total = t_all.elapsed().as_secs_f64();
-    let samples = if o.align {
-        let mut a = y[latency.min(y.len())..].to_vec();
-        a.resize(n, 0.0);
-        a
-    } else {
-        y.truncate(n);
-        y
-    };
     times.sort_by(f64::total_cmp);
     let pct = |q: f64| times.get(((times.len().saturating_sub(1)) as f64 * q) as usize).copied().unwrap_or(0.0);
     let dur = n as f64 / f64::from(RATE);
