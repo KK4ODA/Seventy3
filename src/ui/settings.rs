@@ -550,7 +550,7 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         match d.nr {
             NrMode::Nr3 => {
                 ui.label("");
-                ui.checkbox(&mut d.nr3_guard, "Voice guard (recommended)").on_hover_text(
+                ui.checkbox(&mut d.nr3_guard, "Voice guard").on_hover_text(
                     "RNNoise often takes an HF voice for noise and removes it: a voice tuned 15-20 Hz \
                      off, or multipath echo, is enough. The guard runs NR2 alongside and uses its \
                      output wherever RNNoise would remove speech; between words RNNoise's quiet is kept.",
