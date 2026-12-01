@@ -4,8 +4,11 @@
 //!   ffmpeg -i Recording.m4a -ac 1 -ar 48000 -f f32le in.f32
 //!   cargo run --release --example nr_file -- in.f32 outdir
 //!
-//! Writes outdir/{off,nr2,nr3,nr4}.wav (16-bit, 48 kHz) and prints, every
-//! second, the input level, each output's level and NR3's speech probability.
+//! Writes outdir/{off,nr2,nr3,nr3-plain,nr4}.wav (16-bit, 48 kHz; nr3 is
+//! with the voice guard, nr3-plain RNNoise alone) and prints, every second,
+//! the input level, each output's level and NR3's speech probability, then
+//! how much of the speech (the loudest quarter of 20 ms frames) and of the
+//! background (the quietest quarter) each one kept.
 
 use seventy3::audio::chain::{BLOCK, Chain, DspSettings, NrMode};
 use seventy3::audio::nr3::Nr3;
@@ -53,8 +56,14 @@ fn main() {
     );
 
     let mut outputs = Vec::new();
-    for (name, nr) in [("off", NrMode::Off), ("nr2", NrMode::Nr2), ("nr3", NrMode::Nr3), ("nr4", NrMode::Nr4)] {
-        let mut chain = Chain::new(DspSettings { nr, agc: false, ..DspSettings::default() });
+    for (name, nr, nr3_guard) in [
+        ("off", NrMode::Off, true),
+        ("nr2", NrMode::Nr2, true),
+        ("nr3", NrMode::Nr3, true),
+        ("nr3-plain", NrMode::Nr3, false),
+        ("nr4", NrMode::Nr4, true),
+    ] {
+        let mut chain = Chain::new(DspSettings { nr, nr3_guard, agc: false, ..DspSettings::default() });
         let mut y = x.to_vec();
         for b in y.chunks_mut(BLOCK) {
             chain.process(b);
@@ -70,7 +79,7 @@ fn main() {
         nr3.process(b);
         vad.push((nr3.speech_probability(), nr3.pitch_helper()));
     }
-    println!("\n   s   input   off    nr2    nr3    nr4   (dBFS)   nr3 speech prob, pitch helper");
+    println!("\n   s   input   off    nr2    nr3  nr3-pl   nr4   (dBFS)   RNNoise speech prob, pitch helper");
     let sec = 48_000;
     for s in 0..n / sec {
         let a = s * sec;
@@ -83,5 +92,25 @@ fn main() {
         let pv = v.iter().map(|p| p.0).sum::<f32>() / v.len() as f32;
         let ph = v.iter().map(|p| p.1).sum::<f32>() / v.len() as f32;
         println!("{row}     {pv:.2}  {ph:.2}");
+    }
+
+    // Speech kept and background removed, against the unprocessed chain
+    // output (same filter), 20 ms frames.
+    let frame = 960;
+    let (off, off_lat) = (&outputs[0].1, outputs[0].2);
+    let e = |v: &[f32], a: usize| v[a..a + frame].iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() + 1e-12;
+    let max_lat = outputs.iter().map(|o| o.2).max().unwrap_or(0);
+    let frames = (n - max_lat - frame) / frame;
+    let mut order: Vec<usize> = (0..frames).collect();
+    order.sort_by(|a, b| e(off, b * frame + off_lat).total_cmp(&e(off, a * frame + off_lat)));
+    let (loud, quiet) = (&order[..frames / 4], &order[frames * 3 / 4..]);
+    println!("\n            speech kept (median)   background");
+    for (name, y, lat) in &outputs[1..] {
+        let mut kept: Vec<f64> =
+            loud.iter().map(|j| 10.0 * (e(y, j * frame + lat) / e(off, j * frame + off_lat)).log10()).collect();
+        kept.sort_by(f64::total_cmp);
+        let qi: f64 = quiet.iter().map(|j| e(off, j * frame + off_lat)).sum();
+        let qo: f64 = quiet.iter().map(|j| e(y, j * frame + lat)).sum();
+        println!("  {name:<10}  {:>+8.1} dB           {:>+6.1} dB", kept[kept.len() / 2], 10.0 * (qo / qi).log10());
     }
 }

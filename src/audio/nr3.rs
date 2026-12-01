@@ -13,6 +13,16 @@
 //! 200 Hz for RNNoise to hear, and high-passed out again afterwards (tuned
 //! with `fidelity::nr3_helper_tuning`).
 //!
+//! Even so, RNNoise often takes an HF voice for noise. It recognises speech
+//! by harmonics lined up on the pitch, and a voice tuned 15-20 Hz off (no
+//! SSB station is tuned closer than that by ear) or bounced over two paths
+//! (multipath echo) doesn't look like that to it. Measured with real voices:
+//! 30 Hz of mistuning loses about 22 dB of the speech, a 1 ms echo about 16
+//! dB; with a user's recording of a strong 40 m QSO, RNNoise removed the
+//! speech almost entirely (median 38 dB down). So NR3 normally runs with a
+//! voice guard, [`GuardedNr3`]: NR2 runs alongside, and wherever NR2 hears
+//! speech that RNNoise took out, NR2's output is used instead.
+//!
 //! RNNoise expects 48 kHz audio at 16-bit sample scale in 480-sample frames.
 //! The sound card's full scale is mapped to the 16-bit full scale with a
 //! fixed gain, as Thetis does by default (Thetis's optional levelling mode
@@ -23,6 +33,7 @@ use std::ffi::{c_int, c_void};
 use std::sync::OnceLock;
 
 use super::blocks::BandPass;
+use super::emnr::{Emnr, EmnrConfig};
 
 pub const FRAME: usize = 480;
 
@@ -248,6 +259,112 @@ impl Drop for Nr3 {
     }
 }
 
+/// The voice guard's decision block (5 ms).
+const GUARD_BLOCK: usize = 240;
+/// NR2 hears speech: it kept at least a quarter (-6 dB) of a block.
+const NR2_SPEECH: f64 = 0.25;
+/// RNNoise took it out: its output is 6 dB or more below NR2's.
+const NR3_LOST: f64 = 4.0;
+/// Crossfade to NR2 in about 5 ms, back to RNNoise over about 60 ms.
+const GUARD_ATTACK: f32 = 1.0 / 240.0;
+const GUARD_RELEASE: f32 = 1.0 / 2_880.0;
+
+/// NR3 with the voice guard (see the module notes): RNNoise and NR2 run
+/// side by side on the same audio; NR3's output is delayed to line up with
+/// NR2's, and in each 5 ms block where NR2 kept speech that RNNoise
+/// removed, the output crossfades to NR2's. Between words, and wherever
+/// RNNoise does recognise the voice, it is RNNoise's.
+pub struct GuardedNr3 {
+    nr3: Nr3,
+    nr2: Emnr,
+    /// Input and NR3's output, delayed to line up with NR2's output.
+    x_line: std::collections::VecDeque<f32>,
+    y3_line: std::collections::VecDeque<f32>,
+    bx: Vec<f32>,
+    b2: Vec<f32>,
+    b3: Vec<f32>,
+    ready: std::collections::VecDeque<f32>,
+    nr2_buf: Vec<f32>,
+    x_buf: Vec<f32>,
+    /// 0 = RNNoise, 1 = NR2.
+    mix: f32,
+}
+
+impl GuardedNr3 {
+    pub fn new(rate: f64, nr2: EmnrConfig) -> Option<GuardedNr3> {
+        let nr3 = Nr3::new()?;
+        let nr2 = Emnr::new(rate, nr2);
+        let (l2, l3) = (nr2.latency(), nr3.latency());
+        debug_assert!(l2 >= l3);
+        Some(GuardedNr3 {
+            x_line: std::iter::repeat_n(0.0, l2).collect(),
+            y3_line: std::iter::repeat_n(0.0, l2.saturating_sub(l3)).collect(),
+            bx: Vec::with_capacity(GUARD_BLOCK),
+            b2: Vec::with_capacity(GUARD_BLOCK),
+            b3: Vec::with_capacity(GUARD_BLOCK),
+            ready: std::iter::repeat_n(0.0, GUARD_BLOCK).collect(),
+            nr2_buf: Vec::new(),
+            x_buf: Vec::new(),
+            mix: 0.0,
+            nr3,
+            nr2,
+        })
+    }
+
+    pub fn set_nr2_config(&mut self, cfg: EmnrConfig) {
+        self.nr2.set_config(cfg);
+    }
+
+    /// Delay through the guard: NR2's, plus the decision block.
+    pub fn latency(&self) -> usize {
+        self.nr2.latency() + GUARD_BLOCK
+    }
+
+    /// How much of the output is NR2's right now, 0..1 (diagnostics).
+    pub fn guard(&self) -> f32 {
+        self.mix
+    }
+
+    pub fn nr3(&self) -> &Nr3 {
+        &self.nr3
+    }
+
+    /// Processes 48 kHz samples in place (any block length).
+    pub fn process(&mut self, samples: &mut [f32]) {
+        self.x_buf.clear();
+        self.x_buf.extend_from_slice(samples);
+        self.nr2_buf.clear();
+        self.nr2_buf.extend_from_slice(samples);
+        self.nr2.process(&mut self.nr2_buf);
+        self.nr3.process(samples);
+        for (i, s) in samples.iter_mut().enumerate() {
+            self.x_line.push_back(self.x_buf[i]);
+            self.y3_line.push_back(*s);
+            self.bx.push(self.x_line.pop_front().unwrap_or(0.0));
+            self.b3.push(self.y3_line.pop_front().unwrap_or(0.0));
+            self.b2.push(self.nr2_buf[i]);
+            if self.bx.len() == GUARD_BLOCK {
+                self.decide();
+            }
+            *s = self.ready.pop_front().unwrap_or(0.0);
+        }
+    }
+
+    fn decide(&mut self) {
+        let e = |v: &[f32]| v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() + 1e-12;
+        let (ex, e2, e3) = (e(&self.bx), e(&self.b2), e(&self.b3));
+        let target = if e2 > NR2_SPEECH * ex && e2 > NR3_LOST * e3 { 1.0 } else { 0.0 };
+        for (y2, y3) in self.b2.iter().zip(&self.b3) {
+            let c = if target > self.mix { GUARD_ATTACK } else { GUARD_RELEASE };
+            self.mix += (target - self.mix) * c;
+            self.ready.push_back((1.0 - self.mix) * y3 + self.mix * y2);
+        }
+        self.bx.clear();
+        self.b2.clear();
+        self.b3.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +391,63 @@ mod tests {
         }
         let drop_db = 10.0 * (ni / no).log10();
         assert!(drop_db > 6.0, "noise only {drop_db:.1} dB lower");
+    }
+
+    /// A real voice, tuned 60 Hz off as SSB often is, in noise: RNNoise
+    /// alone takes most of it out; the guard keeps it and still quiets the
+    /// noise between words.
+    #[test]
+    fn guard_keeps_voices_rnnoise_misses() {
+        use crate::audio::fidelity::{brickwall, freq_shift, speech};
+        let mut s = speech();
+        s.truncate(48_000 * 12);
+        let n = s.len();
+        let mut s = freq_shift(&s, 60.0);
+        brickwall(&mut s, 300.0, 2700.0);
+        let mut h = noise(n, 1.0, 5);
+        brickwall(&mut h, 300.0, 2700.0);
+        let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        let k = (0.05 / rms(&s)) as f32;
+        s.iter_mut().for_each(|v| *v *= k);
+        let kh = (0.005 / rms(&h)) as f32; // 20 dB SNR
+        let x: Vec<f32> = s.iter().zip(&h).map(|(a, b)| a + b * kh).collect();
+        let frame = 960;
+        // Median change of the loudest third of 20 ms frames (speech), and
+        // the overall change of the quietest quarter (noise).
+        let score = |y: &[f32], lat: usize| {
+            let p = |v: &[f32]| v.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+            let mut f: Vec<(f64, f64, f64)> = (2 * 50..(n - lat - frame) / frame)
+                .map(|j| {
+                    let a = j * frame;
+                    (p(&s[a..a + frame]), p(&x[a..a + frame]), p(&y[a + lat..a + lat + frame]))
+                })
+                .collect();
+            f.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut kept: Vec<f64> = f[..f.len() / 3].iter().map(|v| 10.0 * (v.2 / v.0).log10()).collect();
+            kept.sort_by(f64::total_cmp);
+            let q = &f[f.len() * 3 / 4..];
+            let cut = 10.0 * (q.iter().map(|v| v.1).sum::<f64>() / q.iter().map(|v| v.2).sum::<f64>()).log10();
+            (kept[kept.len() / 2], cut)
+        };
+        let mut plain = Nr3::new().unwrap();
+        let mut y = x.clone();
+        for b in y.chunks_mut(480) {
+            plain.process(b);
+        }
+        let (kept_plain, _) = score(&y, plain.latency());
+        let cfg = EmnrConfig { npe_method: 1, ..EmnrConfig::default() };
+        let mut guarded = GuardedNr3::new(48_000.0, cfg).unwrap();
+        let mut y = x.clone();
+        for b in y.chunks_mut(480) {
+            guarded.process(b);
+        }
+        let (kept, cut) = score(&y, guarded.latency());
+        assert!(
+            kept_plain < -15.0,
+            "RNNoise alone kept the mistuned voice ({kept_plain:.1} dB): test no longer shows the problem"
+        );
+        assert!(kept > -3.0, "guard kept only {kept:.1} dB of the speech");
+        assert!(cut > 12.0, "guard cut the noise only {cut:.1} dB");
     }
 
     #[test]

@@ -538,10 +538,17 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         match d.nr {
             NrMode::Nr3 => {
                 ui.label("");
+                ui.checkbox(&mut d.nr3_guard, "Voice guard (recommended)").on_hover_text(
+                    "RNNoise often takes an HF voice for noise and removes it: a voice tuned 15-20 Hz \
+                     off, or multipath echo, is enough. The guard runs NR2 alongside and uses its \
+                     output wherever RNNoise would remove speech; between words RNNoise's quiet is kept.",
+                );
+                ui.end_row();
+                ui.label("");
                 hint(
                     ui,
-                    "Works best with the rig's SSB low cut at 100 Hz. With less low end, Seventy3 \
-                     rebuilds the voice's pitch range so RNNoise still recognises the speech.",
+                    "Without the guard, NR3 is RNNoise alone, as in Thetis: very quiet between words, \
+                     but it can drop whole sentences of a mistuned or echoing signal.",
                 );
                 ui.end_row();
             }
@@ -622,7 +629,7 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
     hint(
         ui,
         "NR1: light, for weak CW and SSB. NR2: Thetis's spectral NR, the usual choice for SSB. \
-         NR3: neural-network voice denoiser, strongest on noisy SSB. NR4: adaptive spectral, \
+         NR3: neural-network voice denoiser, quietest between words. NR4: adaptive spectral, \
          adjustable strength.",
     );
 }
