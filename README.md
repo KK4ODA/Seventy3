@@ -44,7 +44,7 @@ There are no installers: each program is a single file.
 
 ## Status
 
-Version 0.3.2. The panadapter, CAT control and receive audio have been used
+Version 0.3.3. The panadapter, CAT control and receive audio have been used
 on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
 the recording library, measuring and tuning noise reduction (`s73`), the
 Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.
@@ -144,9 +144,9 @@ USB sound card interface (DigiRig, SignaLink and the like), the radio's own
 USB audio, a line input, or a WAV file. It has input and output meters, a
 big **BYPASS** (or hold Space) that plays the unprocessed audio in step with
 the processed, a live spectrogram, REC and Last min, and the Library, Audio
-Lab and profiles. Optional read-only CAT (Kenwood and Elecraft serial,
-Hamlib `rigctld`, or flrig) adds the frequency and mode to recordings and
-chooses profiles by band and mode. Lite never transmits and never changes
+Lab and profiles. Optional read-only CAT (Kenwood, Elecraft and Yaesu
+serial, including the FT-817/818/857/897, Hamlib `rigctld`, or flrig) adds
+the frequency and mode to recordings and chooses profiles by band and mode. Lite never transmits and never changes
 the radio.
 
 Download the file for your system from the table above. Lite isn't signed

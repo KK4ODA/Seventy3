@@ -4,6 +4,10 @@
 //!
 //! - Kenwood (TS-480, TS-590, TS-2000...) and Elecraft (K3, KX2, KX3) over
 //!   a serial port: `FA;` and `MD;`.
+//! - Yaesu's text CAT (FT-991/A, FT-891, FT-710, FTDX10, FTDX101, FT-450D,
+//!   FT-950, FT-2000, FTDX1200/3000/5000): `FA;` and `MD0;`.
+//! - Yaesu's 5-byte binary CAT (FT-817, FT-818, FT-857, FT-897): "read
+//!   frequency and mode", `00 00 00 00 03`.
 //! - Hamlib's `rigctld` over TCP: `f` and `m` (works with most radios).
 //! - flrig's XML-RPC server: `rig.get_vfo` and `rig.get_mode`.
 
@@ -12,9 +16,10 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 
 use s73_app::Notify;
 
@@ -24,6 +29,20 @@ pub enum CatSettings {
     #[default]
     None,
     Kenwood {
+        port: String,
+        baud: u32,
+    },
+    /// Yaesu's text CAT (FT-991/A, FT-891, FT-710, FTDX10, FTDX101...).
+    Yaesu {
+        port: String,
+        baud: u32,
+        /// RTS/CTS handshake, for a radio whose "CAT RTS" setting is on.
+        /// Off by default: on some interfaces RTS keys the transmitter.
+        #[serde(default)]
+        rts_cts: bool,
+    },
+    /// The FT-817, FT-818, FT-857 and FT-897's binary CAT.
+    YaesuFt817 {
         port: String,
         baud: u32,
     },
@@ -42,6 +61,8 @@ impl CatSettings {
         match self {
             CatSettings::None => "None",
             CatSettings::Kenwood { .. } => "Kenwood / Elecraft (serial)",
+            CatSettings::Yaesu { .. } => "Yaesu (FT-991A, FT-891, FT-710, FTDX10...)",
+            CatSettings::YaesuFt817 { .. } => "Yaesu FT-817, FT-818, FT-857, FT-897",
             CatSettings::Rigctld { .. } => "Hamlib rigctld",
             CatSettings::Flrig { .. } => "flrig",
         }
@@ -87,6 +108,60 @@ pub fn kenwood_mode(d: char) -> Option<&'static str> {
     })
 }
 
+/// Yaesu's text CAT mode characters (the last of `MD0x;`), as Hamlib reads
+/// them.
+pub fn yaesu_mode(c: char) -> Option<&'static str> {
+    Some(match c {
+        '1' => "LSB",
+        '2' => "USB",
+        '3' => "CW",
+        '4' | 'B' => "FM",
+        '5' | 'D' => "AM",
+        '6' => "FSK",
+        '7' => "CW-R",
+        '8' | 'A' | 'C' | 'F' => "DATA",
+        '9' => "FSK-R",
+        'E' => "C4FM",
+        _ => return None,
+    })
+}
+
+/// The frequency in an `FA` answer (`FA014250000`): Kenwood and Elecraft
+/// send 11 digits, Yaesu 8 or 9.
+pub fn parse_fa(answer: &str) -> Option<u64> {
+    let d = answer.strip_prefix("FA")?.trim();
+    (!d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then(|| d.parse().ok()).flatten()
+}
+
+/// An FT-817/818/857/897 status reply: the frequency in 10 Hz as 8 BCD
+/// digits, then the mode (bit 7: narrow).
+pub fn ft817_status(b: &[u8; 5]) -> Option<(u64, Option<&'static str>)> {
+    let mut f = 0u64;
+    for &x in &b[..4] {
+        let (hi, lo) = (x >> 4, x & 0x0f);
+        if hi > 9 || lo > 9 {
+            return None;
+        }
+        f = f * 100 + u64::from(hi) * 10 + u64::from(lo);
+    }
+    let hz = f * 10;
+    if !(30_000..=1_000_000_000).contains(&hz) {
+        return None;
+    }
+    let mode = match b[4] & 0x7f {
+        0x00 => Some("LSB"),
+        0x01 => Some("USB"),
+        0x02 => Some("CW"),
+        0x03 => Some("CW-R"),
+        0x04 => Some("AM"),
+        0x06 => Some("WFM"),
+        0x08 => Some("FM"),
+        0x0a | 0x0c => Some("DATA"),
+        _ => None,
+    };
+    Some((hz, mode))
+}
+
 /// Hamlib's mode names, shortened to what Seventy3 shows.
 pub fn hamlib_mode(m: &str) -> String {
     match m {
@@ -115,36 +190,127 @@ trait Source {
     fn read(&mut self) -> Result<(u64, Option<String>), String>;
 }
 
-struct Kenwood {
-    port: Box<dyn serialport::SerialPort>,
+/// Opens a radio's serial port for reading. Lite never keys the radio, and
+/// on some interfaces (a DigiRig, for one) RTS or DTR is PTT, so both are
+/// held low; Windows opens with them low, Linux and macOS raise them. With
+/// the RTS/CTS handshake the driver raises RTS instead, as the radio wants.
+fn open_serial(port: &str, baud: u32, stop: StopBits, rts_cts: bool) -> Result<Box<dyn SerialPort>, String> {
+    if port.is_empty() {
+        return Err("choose the radio's port in Settings > Radio".into());
+    }
+    let mut p = serialport::new(port, baud)
+        .data_bits(DataBits::Eight)
+        .parity(Parity::None)
+        .stop_bits(stop)
+        .flow_control(if rts_cts { FlowControl::Hardware } else { FlowControl::None })
+        .dtr_on_open(false)
+        .timeout(Duration::from_millis(50))
+        .open()
+        .map_err(|e| format!("{port}: {e}"))?;
+    if !rts_cts && let Err(e) = p.write_request_to_send(false) {
+        log::debug!("{port}: couldn't lower RTS: {e}");
+    }
+    if let Err(e) = p.write_data_terminal_ready(false) {
+        log::debug!("{port}: couldn't lower DTR: {e}");
+    }
+    let _ = p.clear(ClearBuffer::All);
+    log::info!("CAT: opened {port} at {baud} baud");
+    Ok(p)
 }
 
-impl Kenwood {
-    fn ask(&mut self, cmd: &str) -> Result<String, String> {
+/// Kenwood, Elecraft and Yaesu's text CAT: `;`-terminated commands and
+/// answers.
+struct TextCat {
+    port: Box<dyn SerialPort>,
+    /// `MD;` (Kenwood) or `MD0;` (Yaesu, main receiver).
+    mode_cmd: &'static str,
+    /// Where the mode character is in the answer (`MD2`, `MD02`).
+    mode_at: usize,
+    mode_of: fn(char) -> Option<&'static str>,
+    /// What to suggest when the radio doesn't answer.
+    hint: &'static str,
+}
+
+impl TextCat {
+    /// Sends `cmd` and returns the first answer that starts with `expect`
+    /// (without its `;`), skipping others, such as the radio's
+    /// auto-information.
+    fn ask(&mut self, cmd: &str, expect: &str) -> Result<String, String> {
+        let _ = self.port.clear(ClearBuffer::Input);
         self.port.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        let mut b = [0u8; 1];
-        let deadline = std::time::Instant::now() + Duration::from_millis(600);
-        while std::time::Instant::now() < deadline {
-            match self.port.read(&mut b) {
-                Ok(1) if b[0] == b';' => return Ok(String::from_utf8_lossy(&out).into_owned()),
-                Ok(1) => out.push(b[0]),
-                Ok(_) => {}
+        let _ = self.port.flush();
+        let mut msg = Vec::new();
+        let mut buf = [0u8; 64];
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline {
+            match self.port.read(&mut buf) {
+                Ok(n) => {
+                    for &b in &buf[..n] {
+                        if b != b';' {
+                            msg.push(b);
+                            continue;
+                        }
+                        let m = String::from_utf8_lossy(&msg).trim().to_string();
+                        msg.clear();
+                        if m == "?" {
+                            return Err(format!("the radio doesn't understand {cmd} ({})", self.hint));
+                        }
+                        if m.starts_with(expect) {
+                            return Ok(m);
+                        }
+                    }
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(e) => return Err(e.to_string()),
             }
         }
-        Err("the radio didn't answer".into())
+        Err(format!("the radio didn't answer ({})", self.hint))
     }
 }
 
-impl Source for Kenwood {
+impl Source for TextCat {
     fn read(&mut self) -> Result<(u64, Option<String>), String> {
-        let fa = self.ask("FA;")?;
-        let hz = fa.strip_prefix("FA").and_then(|d| d.trim().parse::<u64>().ok()).ok_or("unexpected answer to FA;")?;
-        let md = self.ask("MD;").unwrap_or_default();
-        let mode = md.strip_prefix("MD").and_then(|d| d.chars().next()).and_then(kenwood_mode).map(String::from);
+        let fa = self.ask("FA;", "FA")?;
+        let hz = parse_fa(&fa).ok_or_else(|| format!("unexpected answer to FA;: {fa}"))?;
+        let expect = self.mode_cmd.trim_end_matches(';');
+        let mode = self
+            .ask(self.mode_cmd, expect)
+            .ok()
+            .and_then(|md| md.chars().nth(self.mode_at))
+            .and_then(self.mode_of)
+            .map(String::from);
         Ok((hz, mode))
+    }
+}
+
+/// The FT-817, FT-818, FT-857 and FT-897's binary CAT.
+struct Ft817 {
+    port: Box<dyn SerialPort>,
+}
+
+impl Source for Ft817 {
+    fn read(&mut self) -> Result<(u64, Option<String>), String> {
+        let _ = self.port.clear(ClearBuffer::Input);
+        // Read frequency and mode status.
+        self.port.write_all(&[0x00, 0x00, 0x00, 0x00, 0x03]).map_err(|e| e.to_string())?;
+        let _ = self.port.flush();
+        let mut b = [0u8; 5];
+        let mut got = 0;
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while got < b.len() && Instant::now() < deadline {
+            match self.port.read(&mut b[got..]) {
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if got < b.len() {
+            return Err(
+                "the radio didn't answer (check the port, and that the speed matches the radio's CAT rate)".into()
+            );
+        }
+        let (hz, mode) = ft817_status(&b).ok_or_else(|| format!("unexpected answer from the radio: {b:02x?}"))?;
+        Ok((hz, mode.map(String::from)))
     }
 }
 
@@ -206,12 +372,32 @@ impl Source for Flrig {
 fn open(s: &CatSettings) -> Result<Box<dyn Source>, String> {
     match s {
         CatSettings::None => Err("no CAT".into()),
-        CatSettings::Kenwood { port, baud } => {
-            let p = serialport::new(port, *baud)
-                .timeout(Duration::from_millis(100))
-                .open()
-                .map_err(|e| format!("{port}: {e}"))?;
-            Ok(Box::new(Kenwood { port: p }))
+        CatSettings::Kenwood { port, baud } => Ok(Box::new(TextCat {
+            port: open_serial(port, *baud, StopBits::One, false)?,
+            mode_cmd: "MD;",
+            mode_at: 2,
+            mode_of: kenwood_mode,
+            hint: "check the port, and that the speed matches the radio's",
+        })),
+        // Yaesu's manuals don't give the stop bits; Hamlib uses 2, which
+        // radios set for 1 accept too.
+        CatSettings::Yaesu { port, baud, rts_cts } => Ok(Box::new(TextCat {
+            port: open_serial(port, *baud, StopBits::Two, *rts_cts)?,
+            mode_cmd: "MD0;",
+            mode_at: 3,
+            mode_of: yaesu_mode,
+            hint: if *rts_cts {
+                "check the port, and that the speed matches the radio's CAT RATE"
+            } else {
+                "check the port and that the speed matches the radio's CAT RATE; \
+                 if the radio's CAT RTS setting is on, turn it off or choose the RTS/CTS handshake"
+            },
+        })),
+        CatSettings::YaesuFt817 { port, baud } => {
+            let p = open_serial(port, *baud, StopBits::Two, false)?;
+            // The radio may still be settling after the port opened.
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(Box::new(Ft817 { port: p }))
         }
         CatSettings::Rigctld { host, port } => {
             let addr = format!("{host}:{port}");
@@ -331,6 +517,143 @@ mod tests {
         assert_eq!(xmlrpc_value("<value>14074000</value>"), Some("14074000".into()));
         assert_eq!(band_of(3_873_000), Some("80m"));
         assert_eq!(band_of(9_000_000), None);
+    }
+
+    #[test]
+    fn parses_yaesu_answers() {
+        assert_eq!(parse_fa("FA014250000"), Some(14_250_000), "FT-991A: 9 digits");
+        assert_eq!(parse_fa("FA14250000"), Some(14_250_000), "FT-450: 8 digits");
+        assert_eq!(parse_fa("FA00014250000"), Some(14_250_000), "Kenwood: 11 digits");
+        assert_eq!(parse_fa("FA"), None);
+        assert_eq!(parse_fa("FA14.250"), None);
+        assert_eq!(yaesu_mode('1'), Some("LSB"));
+        assert_eq!(yaesu_mode('2'), Some("USB"));
+        assert_eq!(yaesu_mode('C'), Some("DATA"), "DATA-USB");
+        assert_eq!(yaesu_mode('9'), Some("FSK-R"), "RTTY-USB");
+        assert_eq!(yaesu_mode('0'), None);
+        assert_eq!(ft817_status(&[0x01, 0x42, 0x50, 0x00, 0x01]), Some((14_250_000, Some("USB"))));
+        assert_eq!(ft817_status(&[0x00, 0x38, 0x73, 0x00, 0x00]), Some((3_873_000, Some("LSB"))));
+        assert_eq!(ft817_status(&[0x14, 0x41, 0x50, 0x00, 0x88]), Some((144_150_000, Some("FM"))), "FM-N");
+        assert_eq!(ft817_status(&[0x00, 0x70, 0x74, 0x00, 0x0a]), Some((7_074_000, Some("DATA"))), "DIG");
+        assert_eq!(ft817_status(&[0x01, 0x4a, 0x50, 0x00, 0x01]), None, "not BCD");
+        assert_eq!(ft817_status(&[0x00, 0x00, 0x00, 0x00, 0x01]), None, "0 Hz");
+    }
+
+    /// A simulated radio at the far end of a pseudo-terminal. `answer` gets
+    /// each command (as `cut` splits them from the input) and returns what
+    /// to send back. Returns the port's name for Lite to open.
+    #[cfg(unix)]
+    fn fake_radio(
+        cut: fn(&mut Vec<u8>) -> Option<Vec<u8>>,
+        answer: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
+    ) -> (String, serialport::TTYPort) {
+        let (mut master, slave) = serialport::TTYPort::pair().unwrap();
+        let name = slave.name().unwrap();
+        std::thread::spawn(move || {
+            let mut pending = Vec::new();
+            let mut b = [0u8; 64];
+            loop {
+                match master.read(&mut b) {
+                    Ok(n) => pending.extend_from_slice(&b[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => return,
+                }
+                while let Some(cmd) = cut(&mut pending) {
+                    if master.write_all(&answer(&cmd)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        (name, slave)
+    }
+
+    /// Text CAT: up to the `;`.
+    #[cfg(unix)]
+    fn text_command(p: &mut Vec<u8>) -> Option<Vec<u8>> {
+        let end = p.iter().position(|&b| b == b';')?;
+        let cmd = p[..end].to_vec();
+        p.drain(..=end);
+        Some(cmd)
+    }
+
+    /// Binary CAT: 5 bytes.
+    #[cfg(unix)]
+    fn five_bytes(p: &mut Vec<u8>) -> Option<Vec<u8>> {
+        (p.len() >= 5).then(|| p.drain(..5).collect())
+    }
+
+    #[cfg(unix)]
+    fn settle(cat: &Cat) -> RigInfo {
+        for _ in 0..100 {
+            let i = cat.info();
+            if i.connected || i.error.is_some() {
+                return i;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        cat.info()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_kenwood_over_serial() {
+        let (port, _keep) = fake_radio(text_command, |cmd| match cmd {
+            b"FA" => b"FA00014250000;".to_vec(),
+            b"MD" => b"MD2;".to_vec(),
+            _ => b"?;".to_vec(),
+        });
+        let cat = Cat::start(CatSettings::Kenwood { port, baud: 9600 }, Arc::new(|| {}));
+        let i = settle(&cat);
+        assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(14_250_000), Some("USB")), "{i:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_yaesu_with_text_cat() {
+        // With auto-information on, other messages arrive first.
+        let (port, _keep) = fake_radio(text_command, |cmd| match cmd {
+            b"FA" => b"MD02;FA014074000;".to_vec(),
+            b"MD0" => b"FA014074000;MD0C;".to_vec(),
+            _ => b"?;".to_vec(),
+        });
+        let cat = Cat::start(CatSettings::Yaesu { port, baud: 38_400, rts_cts: false }, Arc::new(|| {}));
+        let i = settle(&cat);
+        assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(14_074_000), Some("DATA")), "{i:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn says_why_when_a_yaesu_refuses() {
+        let (port, _keep) = fake_radio(text_command, |_| b"?;".to_vec());
+        let cat = Cat::start(CatSettings::Yaesu { port, baud: 4800, rts_cts: false }, Arc::new(|| {}));
+        let i = settle(&cat);
+        let e = i.error.unwrap_or_default();
+        assert!(e.contains("doesn't understand FA;") && e.contains("CAT RTS"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_an_ft817_with_binary_cat() {
+        let (port, _keep) = fake_radio(five_bytes, |cmd| {
+            if cmd == [0, 0, 0, 0, 0x03] { vec![0x00, 0x70, 0x74, 0x00, 0x01] } else { Vec::new() }
+        });
+        let cat = Cat::start(CatSettings::YaesuFt817 { port, baud: 4800 }, Arc::new(|| {}));
+        let i = settle(&cat);
+        assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(7_074_000), Some("USB")), "{i:?}");
+    }
+
+    #[test]
+    fn yaesu_settings_round_trip() {
+        let s = CatSettings::Yaesu { port: "COM5".into(), baud: 38_400, rts_cts: true };
+        let j = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<CatSettings>(&j).unwrap(), s);
+        // Saved without the handshake: none.
+        let old: CatSettings = serde_json::from_str(r#"{"kind":"yaesu","port":"COM5","baud":4800}"#).unwrap();
+        assert_eq!(old, CatSettings::Yaesu { port: "COM5".into(), baud: 4800, rts_cts: false });
+        let ft: CatSettings =
+            serde_json::from_str(r#"{"kind":"yaesu_ft817","port":"/dev/ttyUSB0","baud":9600}"#).unwrap();
+        assert_eq!(ft, CatSettings::YaesuFt817 { port: "/dev/ttyUSB0".into(), baud: 9600 });
     }
 
     /// A stand-in rigctld.

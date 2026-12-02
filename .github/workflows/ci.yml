@@ -50,19 +50,6 @@ jobs:
         shell: pwsh
         timeout-minutes: 10
         run: tools/ci/windows-smoke.ps1 -Bin target/release -Out smoke
-      # TEMPORARY: the smoke test must fail on 0.3.1, which flooded the screen
-      # with console windows. Removed once seen.
-      - name: Smoke test catches 0.3.1
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force old | Out-Null
-          foreach ($f in "seventy3.exe", "seventy3-lite.exe") {
-            Invoke-WebRequest "https://github.com/KK4ODA/Seventy3/releases/download/v0.3.1/$f" -OutFile "old/$f"
-          }
-          & tools/ci/windows-smoke.ps1 -Bin old -Out smoke/old-0.3.1
-          if ($LASTEXITCODE -eq 0) { Write-Host "::error::The smoke test passed 0.3.1"; exit 1 }
-          Write-Host "The smoke test caught 0.3.1, as it should."
-          exit 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
