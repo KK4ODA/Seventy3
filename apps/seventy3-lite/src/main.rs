@@ -22,6 +22,7 @@ Usage: seventy3-lite [options]
   --lab                  Open the newest recording in the Audio Lab
   --profiles             Open the NR profiles at start
   --settings             Open the settings at start
+  --radio                Open the settings at Radio (CAT)
   --opengl               Use the OpenGL renderer instead of Direct3D/Vulkan/Metal
   --help                 Show this help
 
@@ -40,6 +41,7 @@ fn main() -> eframe::Result {
             "--lab" => launch.open = Some("lab".into()),
             "--profiles" => launch.open = Some("profiles".into()),
             "--settings" => launch.open = Some("settings".into()),
+            "--radio" => launch.open = Some("radio".into()),
             "--opengl" => opengl = true,
             "--updated" => launch.just_updated = true,
             "--screenshot" => launch.screenshot = args.next().map(Into::into),

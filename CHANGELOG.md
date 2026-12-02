@@ -4,6 +4,25 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.3.3] - 2026-12-02
+
+### Added
+
+- Seventy3 Lite reads Yaesu radios (Settings > Radio, `docs/lite.md`):
+  the text CAT of the FT-991/991A, FT-891, FT-710, FTDX10, FTDX101,
+  FT-450/450D, FT-950, FT-2000 and FTDX1200/3000/5000, with an optional
+  RTS/CTS handshake for radios whose CAT RTS setting is on; and the binary
+  CAT of the FT-817, FT-818, FT-857 and FT-897.
+
+### Changed
+
+- Seventy3 Lite holds the CAT port's RTS and DTR lines low (Linux and
+  macOS raised them when opening the port), so an interface that keys the
+  radio on either can't transmit. While waiting for an answer it now skips
+  messages the radio sends by itself (auto-information), and Settings >
+  Radio no longer lists the serial ports on every frame.
+- If Seventy3 or Seventy3 Lite crashes, the reason is now in its log file.
+
 ## [0.3.2] - 2026-12-01
 
 ### Fixed

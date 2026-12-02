@@ -71,5 +71,48 @@ pub fn init(path: Option<PathBuf>) {
     });
     if log::set_boxed_logger(Box::new(Logger { level, file })).is_ok() {
         log::set_max_level(level);
+        log_panics();
+    }
+}
+
+/// Writes panics to the log as well: on Windows the apps have no console,
+/// so the standard message to stderr goes nowhere.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed");
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let at = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+        log::error!("thread '{name}' panicked{at}: {msg}");
+        log::logger().flush();
+        default(info);
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn panics_reach_the_log_file() {
+        let dir = std::env::temp_dir().join("s73-logging-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("test.log");
+        super::init(Some(path.clone()));
+        let r = std::thread::Builder::new()
+            .name("doomed".into())
+            .spawn(|| panic!("the smoke test should see this"))
+            .unwrap()
+            .join();
+        assert!(r.is_err());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("thread 'doomed' panicked at") && text.contains("the smoke test should see this"),
+            "{text}"
+        );
     }
 }

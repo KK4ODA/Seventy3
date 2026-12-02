@@ -209,6 +209,38 @@ pub struct LiteApp {
     restarting: bool,
 }
 
+/// The port and speed of a serial CAT connection. The speed must match the
+/// radio's CAT rate setting.
+fn serial_fields(ui: &mut Ui, port: &mut String, baud: &mut u32) {
+    // Listing the ports takes a while on Windows: not every frame.
+    static PORTS: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let ports = {
+        let mut g = PORTS.lock().unwrap_or_else(|p| p.into_inner());
+        if g.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(2)) {
+            let list =
+                serialport::available_ports().map(|v| v.into_iter().map(|p| p.port_name).collect()).unwrap_or_default();
+            *g = Some((Instant::now(), list));
+        }
+        g.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
+    };
+    egui::Grid::new("cat_serial").num_columns(2).show(ui, |ui| {
+        ui.label("Port");
+        egui::ComboBox::from_id_salt("cat_port").selected_text(port.as_str()).show_ui(ui, |ui| {
+            for p in ports {
+                ui.selectable_value(port, p.clone(), p);
+            }
+        });
+        ui.end_row();
+        ui.label("Speed");
+        egui::ComboBox::from_id_salt("cat_baud").selected_text(baud.to_string()).show_ui(ui, |ui| {
+            for b in [4800, 9600, 19_200, 38_400, 57_600, 115_200] {
+                ui.selectable_value(baud, b, b.to_string());
+            }
+        });
+        ui.end_row();
+    });
+}
+
 fn engine_settings(s: &Settings, launch: &LaunchOptions, data_mode: bool) -> AudioSettings {
     let mut a = s.audio.clone();
     if s.use_file {
@@ -259,6 +291,7 @@ impl LiteApp {
         let mut library = library::LibraryUi::default();
         let mut profiles = profiles::ProfilesUi::default();
         let mut settings_open = false;
+        let mut tab = Tab::default();
         match launch.open.as_deref() {
             Some("library") => library.open = true,
             Some("lab") => {
@@ -267,6 +300,10 @@ impl LiteApp {
             }
             Some("profiles") => profiles.open = true,
             Some("settings") => settings_open = true,
+            Some("radio") => {
+                settings_open = true;
+                tab = Tab::Radio;
+            }
             _ => {}
         }
         let mut toasts = Vec::new();
@@ -288,7 +325,7 @@ impl LiteApp {
             lab_was_open: false,
             tune: tune::TuneUi::default(),
             settings_open,
-            tab: Tab::default(),
+            tab,
             devices: None,
             devices_rx: None,
             updater,
@@ -1005,6 +1042,8 @@ impl LiteApp {
             for c in [
                 CatSettings::None,
                 CatSettings::Kenwood { port: String::new(), baud: 9600 },
+                CatSettings::Yaesu { port: String::new(), baud: 4800, rts_cts: false },
+                CatSettings::YaesuFt817 { port: String::new(), baud: 4800 },
                 CatSettings::Rigctld { host: "127.0.0.1".into(), port: 4532 },
                 CatSettings::Flrig { host: "127.0.0.1".into(), port: 12345 },
             ] {
@@ -1017,26 +1056,24 @@ impl LiteApp {
         });
         match &mut self.settings.cat {
             CatSettings::None => {}
-            CatSettings::Kenwood { port, baud } => {
-                let ports: Vec<String> = serialport::available_ports()
-                    .map(|v| v.into_iter().map(|p| p.port_name).collect())
-                    .unwrap_or_default();
-                egui::Grid::new("cat_k").num_columns(2).show(ui, |ui| {
-                    ui.label("Port");
-                    egui::ComboBox::from_id_salt("cat_port").selected_text(port.as_str()).show_ui(ui, |ui| {
-                        for p in ports {
-                            ui.selectable_value(port, p.clone(), p);
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Speed");
-                    egui::ComboBox::from_id_salt("cat_baud").selected_text(baud.to_string()).show_ui(ui, |ui| {
-                        for b in [4800, 9600, 19_200, 38_400, 57_600, 115_200] {
-                            ui.selectable_value(baud, b, b.to_string());
-                        }
-                    });
-                    ui.end_row();
+            CatSettings::Kenwood { port, baud } | CatSettings::YaesuFt817 { port, baud } => {
+                serial_fields(ui, port, baud)
+            }
+            CatSettings::Yaesu { port, baud, rts_cts } => {
+                serial_fields(ui, port, baud);
+                ui.horizontal(|ui| {
+                    ui.label("Handshake");
+                    ui.radio_value(rts_cts, false, "None");
+                    ui.radio_value(rts_cts, true, "RTS/CTS");
                 });
+                ui.label(
+                    RichText::new(
+                        "RTS/CTS is for the radio's own USB port when its CAT RTS setting is on. Don't use it \
+                         with a DigiRig or any interface that keys the radio on RTS: the radio would transmit.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
             }
             CatSettings::Rigctld { host, port } | CatSettings::Flrig { host, port } => {
                 egui::Grid::new("cat_net").num_columns(2).show(ui, |ui| {

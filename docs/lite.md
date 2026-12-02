@@ -78,6 +78,17 @@ Settings > Radio. Lite reads the frequency and mode once a second:
 
 - **Kenwood / Elecraft (serial)**: TS-480, TS-590, TS-2000, K3, KX2, KX3 and
   others that answer `FA;` and `MD;`. Choose the port and speed.
+- **Yaesu (FT-991A, FT-891, FT-710, FTDX10...)**: Yaesu's text CAT, on the
+  FT-991/991A, FT-891, FT-710, FTDX10, FTDX101, FT-450/450D, FT-950,
+  FT-2000, FTDX1200, FTDX3000 and FTDX5000. Choose the radio's CAT port (on
+  a radio with two USB serial ports, the *Enhanced* one) and the speed set
+  in its CAT RATE menu. If the radio doesn't answer and its CAT RTS setting
+  is on, turn that setting off, or choose the **RTS/CTS** handshake. Only
+  use RTS/CTS on the radio's own USB port: on a DigiRig, or any interface
+  where RTS is the PTT line, it would key the transmitter.
+- **Yaesu FT-817, FT-818, FT-857, FT-897**: their binary CAT, through the
+  CAT/ACC jack (a CT-62 cable, a DigiRig and the like). The speed must match
+  the radio's CAT RATE menu.
 - **Hamlib rigctld**: almost any radio. Run `rigctld` (for example
   `rigctld -m <model> -r <port>`) and point Lite at it (default port 4532).
 - **flrig**: point Lite at flrig's XML-RPC server (default port 12345).
@@ -85,6 +96,10 @@ Settings > Radio. Lite reads the frequency and mode once a second:
 With CAT, recordings note the frequency, band and mode; profiles can be
 chosen automatically by band and mode; and noise reduction can switch off in
 data modes.
+
+Lite holds the serial port's RTS and DTR lines low, so an interface that
+keys the radio on either of them can't transmit (except with the RTS/CTS
+handshake, above).
 
 ## The loopback test
 
