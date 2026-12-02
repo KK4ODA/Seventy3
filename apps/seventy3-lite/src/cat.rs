@@ -539,10 +539,12 @@ mod tests {
         assert_eq!(ft817_status(&[0x00, 0x00, 0x00, 0x00, 0x01]), None, "0 Hz");
     }
 
-    /// A simulated radio at the far end of a pseudo-terminal. `answer` gets
+    /// A simulated radio at the far end of a pseudo-terminal (Linux only:
+    /// on macOS the serial library sets the speed with an ioctl, IOSSIOSPEED,
+    /// that real serial ports support and pseudo-terminals don't). `answer` gets
     /// each command (as `cut` splits them from the input) and returns what
     /// to send back. Returns the port's name for Lite to open.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn fake_radio(
         cut: fn(&mut Vec<u8>) -> Option<Vec<u8>>,
         answer: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
@@ -569,7 +571,7 @@ mod tests {
     }
 
     /// Text CAT: up to the `;`.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn text_command(p: &mut Vec<u8>) -> Option<Vec<u8>> {
         let end = p.iter().position(|&b| b == b';')?;
         let cmd = p[..end].to_vec();
@@ -578,12 +580,12 @@ mod tests {
     }
 
     /// Binary CAT: 5 bytes.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn five_bytes(p: &mut Vec<u8>) -> Option<Vec<u8>> {
         (p.len() >= 5).then(|| p.drain(..5).collect())
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn settle(cat: &Cat) -> RigInfo {
         for _ in 0..100 {
             let i = cat.info();
@@ -595,7 +597,7 @@ mod tests {
         cat.info()
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reads_a_kenwood_over_serial() {
         let (port, _keep) = fake_radio(text_command, |cmd| match cmd {
@@ -608,7 +610,7 @@ mod tests {
         assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(14_250_000), Some("USB")), "{i:?}");
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reads_a_yaesu_with_text_cat() {
         // With auto-information on, other messages arrive first.
@@ -622,7 +624,7 @@ mod tests {
         assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(14_074_000), Some("DATA")), "{i:?}");
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn says_why_when_a_yaesu_refuses() {
         let (port, _keep) = fake_radio(text_command, |_| b"?;".to_vec());
@@ -632,7 +634,7 @@ mod tests {
         assert!(e.contains("doesn't understand FA;") && e.contains("CAT RTS"), "{e}");
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn reads_an_ft817_with_binary_cat() {
         let (port, _keep) = fake_radio(five_bytes, |cmd| {
