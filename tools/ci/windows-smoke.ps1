@@ -141,6 +141,7 @@ $liteLog = Join-Path $env:LOCALAPPDATA "Seventy3 Lite\data\seventy3-lite.log"
 Test-App "seventy3-demo" "seventy3.exe" @("--demo") 8 $seventy3Log
 Test-App "seventy3-library" "seventy3.exe" @("--demo", "--library") 6 $seventy3Log
 Test-App "seventy3-profiles" "seventy3.exe" @("--demo", "--profiles") 6 $seventy3Log
+Test-App "seventy3-narrow" "seventy3.exe" @("--demo", "--size", "980x600") 6 $seventy3Log
 Test-App "lite" "seventy3-lite.exe" @() 6 $liteLog
 Test-App "lite-library" "seventy3-lite.exe" @("--library") 6 $liteLog
 Test-App "lite-settings" "seventy3-lite.exe" @("--settings") 6 $liteLog

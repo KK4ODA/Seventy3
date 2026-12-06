@@ -4,6 +4,23 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.3.4] - 2026-12-06
+
+### Fixed
+
+- The toolbar's REC button could slide under Spots when the window was
+  narrow or the display scaled up, and at the smallest window size the TUNE
+  button covered the 10 m and 6 m buttons. Each row now measures what fits
+  and hides the least-used controls first (all of them are in Settings
+  too): the Hz/bin readout, the palette, Peak, Last min (also in REC's
+  right-click menu now), the range, the volume slider; in the top row, the
+  title, then the logo.
+- When the POTA spots can't be fetched, the spots panel says why in plain
+  words ("Can't reach pota.app: is the internet connection down?"), how
+  old the spots shown are, and when it will try again. It retries after
+  15 s, then less often, instead of waiting the full refresh interval. The
+  full error is in the log.
+
 ## [0.3.3] - 2026-12-02
 
 ### Added
