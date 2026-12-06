@@ -181,8 +181,60 @@ pub fn now_unix() -> i64 {
 pub struct FeedState {
     pub spots: Vec<Spot>,
     pub updated: Option<Instant>,
+    /// Why the last fetch failed, in words a person can act on (the full
+    /// error is in the log).
     pub error: Option<String>,
     pub fetching: bool,
+    /// When the next fetch is due.
+    pub next_try: Option<Instant>,
+}
+
+/// After a failed fetch, how long to wait: 15 s, then doubling, up to the
+/// usual interval.
+pub fn retry_delay(failures: u32, interval: Duration) -> Duration {
+    let first = Duration::from_secs(15);
+    first.saturating_mul(1 << failures.saturating_sub(1).min(10)).min(interval.max(first))
+}
+
+/// Whether an error means the computer couldn't look the server up or
+/// reach the network at all (as opposed to the server failing).
+fn looks_offline(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    // Windows: WSAHOST_NOT_FOUND, WSATRY_AGAIN, WSANO_DATA, WSAENETDOWN,
+    // WSAENETUNREACH.
+    if cfg!(windows) && matches!(e.raw_os_error(), Some(11001 | 11002 | 11004 | 10050 | 10051)) {
+        return true;
+    }
+    if matches!(e.kind(), ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown) {
+        return true;
+    }
+    let m = e.to_string().to_ascii_lowercase();
+    [
+        "no such host",
+        "failed to lookup address",
+        "name or service not known",
+        "nodename nor servname",
+        "temporary failure in name resolution",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+}
+
+const SECURE: &str = "Couldn't make a secure connection to pota.app (is the computer's clock right?)";
+
+/// A failed fetch in words a person can act on.
+pub fn explain(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::HostNotFound => "Can't reach pota.app: is the internet connection down?".into(),
+        ureq::Error::Io(io) if looks_offline(io) => "Can't reach pota.app: is the internet connection down?".into(),
+        // Certificate problems can arrive wrapped as I/O errors.
+        ureq::Error::Io(io) if io.to_string().contains("certificate") => SECURE.into(),
+        ureq::Error::ConnectionFailed | ureq::Error::Io(_) => "Couldn't connect to pota.app".into(),
+        ureq::Error::Timeout(_) | ureq::Error::BodyStalled => "pota.app didn't answer in time".into(),
+        ureq::Error::StatusCode(code) => format!("pota.app answered with an error ({code})"),
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::Pem(_) => SECURE.into(),
+        _ => "Couldn't fetch the spots from pota.app".into(),
+    }
 }
 
 /// Keeps a fresh list of spots, fetched in the background.
@@ -233,32 +285,46 @@ fn poll_loop(rx: Receiver<()>, state: Arc<Mutex<FeedState>>, interval: Duration,
         .user_agent(concat!("Seventy3/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
+    let mut failures = 0u32;
     loop {
         lock(&state).fetching = true;
         notify();
         let result = agent
             .get(SPOTS_URL)
             .call()
-            .map_err(|e| format!("POTA: {e}"))
-            .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| format!("POTA: {e}")))
-            .and_then(|body| parse_spots(&body));
-        {
+            .and_then(|mut r| r.body_mut().read_to_string())
+            .map_err(|e| {
+                log::warn!("POTA: {e}");
+                explain(&e)
+            })
+            .and_then(|body| {
+                parse_spots(&body).map_err(|e| {
+                    log::warn!("POTA: {e}");
+                    "pota.app sent something unexpected".to_string()
+                })
+            });
+        let wait = {
             let mut s = lock(&state);
             s.fetching = false;
-            match result {
+            let wait = match result {
                 Ok(spots) => {
                     s.spots = spots;
                     s.updated = Some(Instant::now());
                     s.error = None;
+                    failures = 0;
+                    interval
                 }
                 Err(e) => {
-                    log::warn!("{e}");
                     s.error = Some(e);
+                    failures += 1;
+                    retry_delay(failures, interval)
                 }
-            }
-        }
+            };
+            s.next_try = Some(Instant::now() + wait);
+            wait
+        };
         notify();
-        match rx.recv_timeout(interval) {
+        match rx.recv_timeout(wait) {
             Ok(()) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -308,6 +374,32 @@ mod tests {
         assert_eq!(parse_utc("2026-11-22T18:20:41.123"), Some(1_795_371_641));
         assert_eq!(parse_utc("garbage"), None);
         assert_eq!(parse_utc("2026-13-01T00:00:00"), None);
+    }
+
+    #[test]
+    fn retries_sooner_after_a_failure() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(retry_delay(1, minute), Duration::from_secs(15));
+        assert_eq!(retry_delay(2, minute), Duration::from_secs(30));
+        assert_eq!(retry_delay(3, minute), minute);
+        assert_eq!(retry_delay(40, minute), minute);
+        assert_eq!(retry_delay(1, Duration::from_secs(5)), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn explains_failures() {
+        let dns = std::io::Error::from_raw_os_error(11001);
+        let offline = explain(&ureq::Error::Io(dns));
+        if cfg!(windows) {
+            assert!(offline.contains("internet connection"), "{offline}");
+        }
+        let linux_dns = std::io::Error::other("failed to lookup address information: Name or service not known");
+        assert!(explain(&ureq::Error::Io(linux_dns)).contains("internet connection"));
+        assert!(explain(&ureq::Error::HostNotFound).contains("internet connection"));
+        assert_eq!(explain(&ureq::Error::StatusCode(503)), "pota.app answered with an error (503)");
+        assert!(explain(&ureq::Error::ConnectionFailed).starts_with("Couldn't connect"));
+        let cert = std::io::Error::other("invalid peer certificate: UnknownIssuer");
+        assert!(explain(&ureq::Error::Io(cert)).contains("secure connection"));
     }
 
     #[test]

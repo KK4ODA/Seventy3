@@ -3605,7 +3605,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "s73-app"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -3619,7 +3619,7 @@ dependencies = [
 
 [[package]]
 name = "s73-audio"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "cpal",
  "log",
@@ -3632,7 +3632,7 @@ dependencies = [
 
 [[package]]
 name = "s73-cli"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "s73-dsp",
  "s73-eval",
@@ -3641,7 +3641,7 @@ dependencies = [
 
 [[package]]
 name = "s73-dsp"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "cc",
  "log",
@@ -3652,7 +3652,7 @@ dependencies = [
 
 [[package]]
 name = "s73-eval"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "directories",
  "fs4",
@@ -3667,7 +3667,7 @@ dependencies = [
 
 [[package]]
 name = "s73-ui"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "egui",
  "egui_extras",
@@ -3846,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "seventy3"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "directories",
  "eframe",
@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "seventy3-lite"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "directories",
  "eframe",

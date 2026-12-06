@@ -139,6 +139,8 @@ pub struct App {
     settings_ui: SettingsUi,
     tune: TuneTracker,
     keyboard_ptt: bool,
+    toolbar_fit: Fit,
+    topbar_fit: Fit,
     calibration: Option<Calibration>,
     toasts: Vec<(String, Instant, Color32)>,
 
@@ -266,6 +268,69 @@ fn audio_settings(s: &Settings, launch: &LaunchOptions, data_mode: bool) -> Audi
     a
 }
 
+/// The toolbar's optional controls, in the order they are hidden when it
+/// doesn't fit (each is also in Settings, or REC's right-click menu).
+mod tb {
+    pub const HZ_PER_BIN: usize = 1;
+    pub const PALETTE: usize = 2;
+    pub const PEAK: usize = 3;
+    pub const LAST_MIN: usize = 4;
+    pub const RANGE: usize = 5;
+    pub const VOLUME: usize = 6;
+    pub const WIDE_NR: usize = 7;
+    pub const ANF_NB: usize = 8;
+    pub const LEVELS: usize = 8;
+}
+
+/// The top row's optional parts, hidden in this order when it doesn't fit.
+mod top {
+    pub const TITLE: usize = 1;
+    pub const LOGO: usize = 2;
+    pub const LEVELS: usize = 2;
+}
+
+/// How many of a row's optional parts are hidden to make its left-hand
+/// controls fit beside its right-hand ones: level `n` hides those numbered
+/// up to `n` (see [`tb`] and [`top`]).
+#[derive(Debug)]
+struct Fit {
+    level: usize,
+    levels: usize,
+    /// The left-hand controls' measured width at each level.
+    widths: [Option<f32>; 9],
+}
+
+impl Fit {
+    fn new(levels: usize) -> Fit {
+        assert!(levels < 9);
+        Fit { level: 0, levels, widths: [None; 9] }
+    }
+
+    /// Gap kept between the left-hand controls and the right-hand buttons.
+    const GAP: f32 = 12.0;
+    /// Room needed beyond that before a hidden control comes back, so the
+    /// toolbar doesn't flicker at the edge.
+    const SLACK: f32 = 24.0;
+
+    /// Takes this frame's measurements: hides one more control if the two
+    /// groups collide, shows one again if it is known to fit with room to
+    /// spare. Returns whether the level changed (draw again).
+    fn update(&mut self, left: f32, right: f32, available: f32) -> bool {
+        self.widths[self.level] = Some(left);
+        if left + right + Self::GAP > available && self.level < self.levels {
+            self.level += 1;
+            return true;
+        }
+        if self.level > 0
+            && self.widths[self.level - 1].is_some_and(|w| w + right + Self::GAP + Self::SLACK <= available)
+        {
+            self.level -= 1;
+            return true;
+        }
+        false
+    }
+}
+
 /// `1:05` or `1:02:03`.
 fn fmt_elapsed(s: f64) -> String {
     let s = s as u64;
@@ -366,6 +431,8 @@ impl App {
             settings_ui: SettingsUi::default(),
             tune: TuneTracker::default(),
             keyboard_ptt: false,
+            toolbar_fit: Fit::new(tb::LEVELS),
+            topbar_fit: Fit::new(top::LEVELS),
             calibration: None,
             toasts,
             updater,
@@ -964,15 +1031,21 @@ impl App {
                     ui.ctx().load_texture("seventy3-logo", image, egui::TextureOptions::LINEAR)
                 });
         }
+        let lvl = self.topbar_fit.level;
         ui.horizontal(|ui| {
-            if let Some(logo) = &self.logo {
+            let full = ui.max_rect();
+            if lvl < top::LOGO
+                && let Some(logo) = &self.logo
+            {
                 ui.add(egui::Image::new((logo.id(), vec2(34.0, 34.0))));
             }
-            ui.vertical(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new("SEVENTY3").strong().size(17.0).color(theme::ACCENT));
-                ui.label(RichText::new("TS-480 panadapter").small().color(theme::TEXT_DIM));
-            });
+            if lvl < top::TITLE {
+                ui.vertical(|ui| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("SEVENTY3").strong().size(17.0).color(theme::ACCENT));
+                    ui.label(RichText::new("TS-480 panadapter").small().color(theme::TEXT_DIM));
+                });
+            }
             ui.add_space(10.0);
             if let Some(action) = vfo::show(ui, rig.freq_hz, &mut self.vfo, live) {
                 match action {
@@ -1030,10 +1103,17 @@ impl App {
                 });
             });
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.ptt_button(ui, rig);
-                self.tune_button(ui, rig);
-            });
+            let left_end = ui.min_rect().max.x;
+            let right_start = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.ptt_button(ui, rig);
+                    self.tune_button(ui, rig);
+                    ui.min_rect().min.x
+                })
+                .inner;
+            if self.topbar_fit.update(left_end - full.min.x, full.max.x - right_start, full.width()) {
+                ui.ctx().request_repaint();
+            }
         });
     }
 
@@ -1158,10 +1238,13 @@ impl App {
     }
 
     fn tool_bar(&mut self, ui: &mut Ui, rig: &RigState) {
-        // Narrow windows drop the least-used controls instead of overlapping.
-        let width = ui.available_width();
+        // When the controls don't fit, the least-used ones are hidden (all of
+        // them are in Settings too): measured, not guessed, so a long profile
+        // name or a scaled display can't make them overlap.
+        let lvl = self.toolbar_fit.level;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            let full = ui.max_rect();
             let cfg = self.settings.sdr.chain_config(self.settings.sdr.tuner_hz());
             ui.label(RichText::new("Span").color(theme::TEXT_DIM));
             if ui
@@ -1179,29 +1262,40 @@ impl App {
             {
                 self.zoom(1);
             }
-            if width > 1250.0 {
+            if lvl < tb::HZ_PER_BIN {
                 ui.label(RichText::new(format!("{:.0} Hz/bin", cfg.bin_hz())).small().color(theme::TEXT_DIM));
             }
             ui.separator();
 
             let d = &mut self.settings.display;
             ui.toggle_value(&mut d.auto_level, "Auto level").on_hover_text("Follow the noise floor");
-            if !d.auto_level {
+            if lvl < tb::RANGE {
+                if !d.auto_level {
+                    ui.add(
+                        egui::DragValue::new(&mut d.floor_db)
+                            .range(-150.0..=-30.0)
+                            .speed(0.5)
+                            .prefix("floor ")
+                            .suffix(" dB"),
+                    );
+                }
                 ui.add(
-                    egui::DragValue::new(&mut d.floor_db)
-                        .range(-150.0..=-30.0)
-                        .speed(0.5)
-                        .prefix("floor ")
-                        .suffix(" dB"),
+                    egui::DragValue::new(&mut d.range_db).range(15.0..=90.0).speed(0.3).prefix("range ").suffix(" dB"),
                 );
             }
-            ui.add(egui::DragValue::new(&mut d.range_db).range(15.0..=90.0).speed(0.3).prefix("range ").suffix(" dB"));
-            egui::ComboBox::from_id_salt("tb_palette").selected_text(d.palette.label()).width(90.0).show_ui(ui, |ui| {
-                for p in Palette::ALL {
-                    ui.selectable_value(&mut d.palette, p, p.label());
-                }
-            });
-            ui.toggle_value(&mut d.peak_hold, "Peak");
+            if lvl < tb::PALETTE {
+                egui::ComboBox::from_id_salt("tb_palette").selected_text(d.palette.label()).width(90.0).show_ui(
+                    ui,
+                    |ui| {
+                        for p in Palette::ALL {
+                            ui.selectable_value(&mut d.palette, p, p.label());
+                        }
+                    },
+                );
+            }
+            if lvl < tb::PEAK {
+                ui.toggle_value(&mut d.peak_hold, "Peak");
+            }
             ui.separator();
 
             let calibrating = self.calibration.is_some();
@@ -1219,30 +1313,37 @@ impl App {
             }
 
             ui.separator();
-            self.audio_controls(ui, width);
-            self.record_controls(ui, width, rig);
+            self.audio_controls(ui, lvl);
+            self.record_controls(ui, lvl, rig);
+            let left_end = ui.min_rect().max.x;
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Settings").clicked() {
-                    self.settings_ui.open = !self.settings_ui.open;
-                }
-                ui.toggle_value(&mut self.library.open, "Library")
-                    .on_hover_text("Your recordings: listen, label, mark");
-                ui.toggle_value(&mut self.settings.spots_panel, "Spots");
-                if self.settings.demo {
-                    ui.label(RichText::new(" DEMO ").strong().color(theme::BG).background_color(theme::WARN));
-                }
-            });
+            let right_start = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Settings").clicked() {
+                        self.settings_ui.open = !self.settings_ui.open;
+                    }
+                    ui.toggle_value(&mut self.library.open, "Library")
+                        .on_hover_text("Your recordings: listen, label, mark");
+                    ui.toggle_value(&mut self.settings.spots_panel, "Spots");
+                    if self.settings.demo {
+                        ui.label(RichText::new(" DEMO ").strong().color(theme::BG).background_color(theme::WARN));
+                    }
+                    ui.min_rect().min.x
+                })
+                .inner;
+            if self.toolbar_fit.update(left_end - full.min.x, full.max.x - right_start, full.width()) {
+                ui.ctx().request_repaint();
+            }
         });
     }
 
     /// Speaker on/off, volume and the everyday DSP switches.
-    fn audio_controls(&mut self, ui: &mut Ui, width: f32) {
+    fn audio_controls(&mut self, ui: &mut Ui, lvl: usize) {
         let a = &mut self.settings.audio;
         ui.toggle_value(&mut a.enabled, "Audio")
             .on_hover_text("Play the rig's audio (from the DigiRig's USB sound card) through the speakers");
         ui.add_enabled_ui(a.enabled, |ui| {
-            if width > 1150.0 {
+            if lvl < tb::VOLUME {
                 ui.spacing_mut().slider_width = 70.0;
                 ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume");
             }
@@ -1257,7 +1358,7 @@ impl App {
             let profiles = &mut self.profiles;
             egui::ComboBox::from_id_salt("tb_nr")
                 .selected_text(text)
-                .width(if width > 1180.0 { 120.0 } else { 64.0 })
+                .width(if lvl < tb::WIDE_NR { 120.0 } else { 64.0 })
                 .show_ui(ui, |ui| {
                     ui.label(RichText::new("Noise reduction").small().color(theme::TEXT_DIM));
                     for m in NrMode::ALL {
@@ -1268,7 +1369,7 @@ impl App {
                 })
                 .response
                 .on_hover_text("Noise reduction and profiles (settings in Settings > Audio). * means changed since the profile was chosen.");
-            if width > 1060.0 {
+            if lvl < tb::ANF_NB {
                 ui.toggle_value(&mut a.dsp.anf, "ANF").on_hover_text("Auto notch: removes steady tones and carriers");
                 ui.toggle_value(&mut a.dsp.nb, "NB").on_hover_text("Noise blanker: removes clicks and pops");
             }
@@ -1277,7 +1378,7 @@ impl App {
 
     /// REC (start/stop, with the time and size while recording) and "save
     /// the last minute".
-    fn record_controls(&mut self, ui: &mut Ui, width: f32, rig: &RigState) {
+    fn record_controls(&mut self, ui: &mut Ui, lvl: usize, rig: &RigState) {
         let st = self.audio.status();
         let running = st.running && st.playing.is_none();
         if let Some(r) = &st.recording {
@@ -1302,7 +1403,18 @@ impl App {
             if resp.clicked() {
                 self.start_recording(rig);
             }
+            let mut last_min = false;
             resp.context_menu(|ui| {
+                let have = running && st.preroll_s >= 5.0;
+                if ui
+                    .add_enabled(have, egui::Button::new("⟲ Save the last minute"))
+                    .on_disabled_hover_text("Seventy3 keeps the last minute while the audio is on")
+                    .clicked()
+                {
+                    last_min = true;
+                    ui.close();
+                }
+                ui.separator();
                 ui.label(RichText::new("Record").color(theme::TEXT_DIM));
                 for (k, what) in [
                     (Kind::Paired, "Input and processed, side by side (best for tuning NR)"),
@@ -1316,8 +1428,11 @@ impl App {
                     }
                 }
             });
+            if last_min {
+                self.save_last_minute(rig);
+            }
         }
-        if width > 1500.0 {
+        if lvl < tb::LAST_MIN {
             let have = st.preroll_s >= 5.0;
             if ui
                 .add_enabled(running && have && st.recording.is_none(), egui::Button::new("⟲ Last min"))
@@ -2081,5 +2196,51 @@ mod tests {
         assert_eq!(super::next_lower_gain(Some(0), &gains), None);
         // No list from the dongle: the R820T's.
         assert_eq!(super::next_lower_gain(Some(496), &[]), Some(480));
+    }
+
+    #[test]
+    fn toolbar_hides_controls_until_they_fit_and_brings_them_back() {
+        use super::{Fit, tb};
+        // Each level hides one control 60 px wide; the right-hand buttons
+        // are 200 px wide.
+        let left_at = |level: usize| 1400.0 - 60.0 * level as f32;
+        let settle = |fit: &mut Fit, available: f32| {
+            let mut changes = 0;
+            while fit.update(left_at(fit.level), 200.0, available) {
+                changes += 1;
+                assert!(changes <= tb::LEVELS * 2, "it never settles");
+            }
+        };
+        let mut fit = Fit::new(tb::LEVELS);
+        settle(&mut fit, 2000.0);
+        assert_eq!(fit.level, 0, "everything fits");
+        // 1300 px: 1400 - 60n + 200 + 12 <= 1300 needs n >= 6.
+        settle(&mut fit, 1300.0);
+        assert_eq!(fit.level, 6);
+        assert!(left_at(fit.level) + 200.0 + Fit::GAP <= 1300.0);
+        // A little wider: not enough to bring one back (slack).
+        settle(&mut fit, 1310.0);
+        assert_eq!(fit.level, 6);
+        // Wide again: everything comes back.
+        settle(&mut fit, 2000.0);
+        assert_eq!(fit.level, 0);
+        // Too narrow for anything: stops at the last level.
+        settle(&mut fit, 500.0);
+        assert_eq!(fit.level, tb::LEVELS);
+    }
+
+    #[test]
+    fn toolbar_settles_when_a_control_grows() {
+        use super::{Fit, tb};
+        // At level 1 the controls measured 1000 px; then a longer profile
+        // name makes level 0 wider than remembered.
+        let mut fit = Fit::new(tb::LEVELS);
+        assert!(fit.update(1200.0, 200.0, 1300.0)); // 0 doesn't fit: up
+        assert!(!fit.update(1000.0, 200.0, 1300.0)); // 1 fits
+        fit.widths[0] = Some(1000.0); // remembered too small
+        assert!(fit.update(1000.0, 200.0, 1300.0)); // so it tries 0 again
+        assert!(fit.update(1250.0, 200.0, 1300.0)); // measures 1250: back to 1
+        assert!(!fit.update(1000.0, 200.0, 1300.0)); // and stays
+        assert_eq!(fit.level, 1);
     }
 }

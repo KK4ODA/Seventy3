@@ -24,11 +24,13 @@ Developer options:
   --screenshot-after <s> Seconds to wait before the screenshot (default 6)
   --freq <Hz>            Demo rig's starting frequency
   --zoom <0-6>           Starting zoom level
+  --size <W>x<H>         Window size in points (at least 980x600)
 ";
 
 fn main() -> eframe::Result {
     let mut launch = LaunchOptions { screenshot_after: Duration::from_secs(6), ..LaunchOptions::default() };
     let mut opengl = std::env::var_os("SEVENTY3_OPENGL").is_some();
+    let mut size = [1440.0f32, 880.0];
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -56,6 +58,13 @@ fn main() -> eframe::Result {
             }
             "--freq" => launch.demo_freq_hz = args.next().and_then(|v| v.parse().ok()),
             "--zoom" => launch.zoom = args.next().and_then(|v| v.parse().ok()),
+            "--size" => {
+                let v = args.next().unwrap_or_default();
+                match v.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])) {
+                    Some(s) => size = s,
+                    None => eprintln!("--size takes WxH, such as 1280x800"),
+                }
+            }
             "--help" | "-h" => {
                 print!("{HELP}");
                 return Ok(());
@@ -76,7 +85,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Seventy3")
-            .with_inner_size([1440.0, 880.0])
+            .with_inner_size(size)
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/seventy3-256.png"))
                     .unwrap_or_default(),

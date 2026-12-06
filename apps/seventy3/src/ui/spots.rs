@@ -1,5 +1,7 @@
 //! The POTA spots list.
 
+use std::time::{Duration, Instant};
+
 use egui::{RichText, Sense, Ui};
 use egui_extras::{Column, TableBuilder};
 
@@ -39,6 +41,12 @@ fn age(secs: i64) -> String {
     }
 }
 
+/// "40 s" or "3 min".
+fn ago(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 90 { format!("{s} s") } else { format!("{} min", (s + 30) / 60) }
+}
+
 /// Draws the panel. Returns the id of a spot the user clicked.
 pub fn show(
     ui: &mut Ui,
@@ -57,8 +65,9 @@ pub fn show(
             }
             let status = if feed.fetching {
                 RichText::new("updating…").color(theme::TEXT_DIM)
-            } else if feed.error.is_some() {
-                RichText::new("offline").color(theme::WARN)
+            } else if let Some(e) = &feed.error {
+                let offline = e.contains("internet connection");
+                RichText::new(if offline { "offline" } else { "update failed" }).color(theme::WARN)
             } else if let Some(t) = feed.updated {
                 RichText::new(format!("{}s ago", t.elapsed().as_secs())).color(theme::TEXT_DIM)
             } else {
@@ -92,7 +101,16 @@ pub fn show(
         });
     });
     if let Some(e) = &feed.error {
-        ui.label(RichText::new(e).small().color(theme::WARN));
+        let mut text = e.clone();
+        if let Some(t) = feed.updated.filter(|_| !feed.spots.is_empty()) {
+            text.push_str(&format!(". These spots are from {} ago", ago(t.elapsed())));
+        }
+        if feed.fetching {
+            text.push_str("; trying again…");
+        } else if let Some(next) = feed.next_try {
+            text.push_str(&format!("; trying again in {} s", next.saturating_duration_since(Instant::now()).as_secs()));
+        }
+        ui.label(RichText::new(text).small().color(theme::WARN)).on_hover_text("The details are in Seventy3's log");
     }
     ui.add_space(2.0);
 
