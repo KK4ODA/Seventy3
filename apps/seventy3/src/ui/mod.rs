@@ -20,7 +20,7 @@ use crate::calibrate;
 use crate::config::{BandMemory, Palette, Settings};
 use crate::demo;
 use crate::dsp::flatten::Flattener;
-use crate::dsp::spectrum::{MAX_ZOOM, SpectrumFrame};
+use crate::dsp::spectrum::{MAX_ZOOM, SpectrumFrame, level_offset};
 use crate::pota::{SpotFeed, now_unix};
 use crate::rig::protocol::Mode;
 use crate::rig::serial::SerialTransport;
@@ -49,6 +49,9 @@ pub struct LaunchOptions {
     pub screenshot_after: Duration,
     /// Initial dial frequency for the demo rig.
     pub demo_freq_hz: Option<u64>,
+    /// Retune the demo rig by this much halfway to the screenshot (to show
+    /// the waterfall across a QSY).
+    pub demo_qsy_hz: Option<i64>,
     pub zoom: Option<u32>,
     /// Open the recording library at start.
     pub open_library: bool,
@@ -115,6 +118,13 @@ pub struct App {
     notify: Notify,
 
     waterfall: Waterfall,
+    /// The wider, coarser history under the zoomed one (see `waterfall`).
+    context: Waterfall,
+    context_acc: Vec<f32>,
+    context_count: u32,
+    /// Smoothed difference between the context lines' noise floor and the
+    /// frames'.
+    context_offset: Option<f32>,
     trace: Trace,
     /// RF reference (dial + mode correction) the trace was averaged at.
     trace_ref: f64,
@@ -414,6 +424,10 @@ impl App {
             data_mode: false,
             notify,
             waterfall: Waterfall::default(),
+            context: Waterfall::default(),
+            context_acc: Vec::new(),
+            context_count: 0,
+            context_offset: None,
             trace: Trace::default(),
             trace_ref: 0.0,
             line_acc: Vec::new(),
@@ -880,6 +894,13 @@ impl App {
             }
             if self.waterfall.generation != frame.generation || self.waterfall.width() != frame.db.len() {
                 self.waterfall.reset(frame.db.len(), frame.generation, frame.start_hz, frame.col_hz);
+                match &frame.context {
+                    Some(c) => self.context.reset(c.db.len(), frame.generation, c.start_hz, c.col_hz),
+                    None => self.context.reset(0, frame.generation, 0.0, 1.0),
+                }
+                self.context_acc.clear();
+                self.context_count = 0;
+                self.context_offset = None;
                 self.trace = Trace {
                     db: frame.db.clone(),
                     peak: frame.db.clone(),
@@ -913,6 +934,29 @@ impl App {
                 }
             }
 
+            // The context line, its floor brought to the frame's.
+            if let Some(c) = &frame.context
+                && c.db.len() == self.context.width()
+            {
+                if let Some(off) = level_offset(&frame, c) {
+                    self.context_offset = Some(match self.context_offset {
+                        Some(o) => o + (off - o) * 0.1,
+                        None => off,
+                    });
+                }
+                let off = self.context_offset.unwrap_or(0.0);
+                if self.context_acc.len() != c.db.len() {
+                    self.context_acc = vec![0.0; c.db.len()];
+                    self.context_count = 0;
+                }
+                if !paused {
+                    for (acc, &x) in self.context_acc.iter_mut().zip(&c.db) {
+                        *acc += x + off;
+                    }
+                    self.context_count += 1;
+                }
+            }
+
             if !paused {
                 if self.line_acc.len() != frame.db.len() {
                     self.line_acc = vec![0.0; frame.db.len()];
@@ -928,6 +972,16 @@ impl App {
                     self.waterfall.push(&line, rf_ref, rig.transmitting);
                     self.line_acc.iter_mut().for_each(|v| *v = 0.0);
                     self.line_count = 0;
+                    // The context layer moves in step, row for row.
+                    if self.context_count > 0 {
+                        let n = self.context_count as f32;
+                        let line: Vec<f32> = self.context_acc.iter().map(|v| v / n).collect();
+                        self.context.push(&line, rf_ref, rig.transmitting);
+                        self.context_acc.iter_mut().for_each(|v| *v = 0.0);
+                        self.context_count = 0;
+                    } else {
+                        self.context.push_blank();
+                    }
                 }
             }
         }
@@ -943,10 +997,12 @@ impl App {
         let floor_moved = f.is_nan() || (floor - f).abs() >= tolerance;
         let recolor = p != d.palette || floor_moved || (range - r).abs() > 0.01;
         self.waterfall.set_colors(d.palette, floor, range, recolor);
+        self.context.set_colors(d.palette, floor, range, recolor);
         if recolor {
             self.colors_applied = (d.palette, floor, range);
         }
         self.waterfall.upload(ctx);
+        self.context.upload(ctx);
     }
 
     // ---- keyboard ----------------------------------------------------------------
@@ -1921,6 +1977,14 @@ impl App {
     }
 
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        if let Some(qsy) = self.launch.demo_qsy_hz
+            && self.settings.demo
+            && self.started.elapsed() >= self.launch.screenshot_after / 2
+        {
+            self.launch.demo_qsy_hz = None;
+            let dial = self.rig.state().freq_hz;
+            self.tune_by(qsy, dial);
+        }
         let Some(path) = self.launch.screenshot.clone() else { return };
         if !self.screenshot_requested && self.started.elapsed() >= self.launch.screenshot_after {
             let slot = self.screenshot.clone();
@@ -2047,6 +2111,7 @@ impl eframe::App for App {
             trace: &self.trace,
             show_peak: self.settings.display.peak_hold,
             waterfall: &self.waterfall,
+            context: &self.context,
             dial_hz: rig.freq_hz,
             mode: rig.mode,
             passband: rig.passband(),

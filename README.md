@@ -44,7 +44,7 @@ There are no installers: each program is a single file.
 
 ## Status
 
-Version 0.3.4. The panadapter, CAT control and receive audio have been used
+Version 0.3.5. The panadapter, CAT control and receive audio have been used
 on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
 the recording library, measuring and tuning noise reduction (`s73`), the
 Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.
@@ -59,7 +59,9 @@ in each version is in the [changelog](CHANGELOG.md).
   down to 7.5 kHz (under 5 Hz resolution) by decimating the IF in software.
   The waterfall shows about 10 seconds of history at its fastest.
 - **The waterfall stays aligned to RF as you tune.** Each line remembers the
-  frequency it was captured at, so signals don't jump sideways when you QSY.
+  frequency it was captured at, so signals don't jump sideways when you QSY,
+  and the part that comes into view as you tune is already filled: a wider,
+  coarser history (eight times the span) is kept underneath.
 - **Click to tune.** For SSB a click puts the clicked signal in the middle of
   the passband (USB above the dial, LSB below). You can also drag the band,
   use the mouse wheel, or scroll over a digit of the frequency readout.

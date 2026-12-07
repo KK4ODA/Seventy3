@@ -4,6 +4,17 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.3.5] - 2026-12-07
+
+### Changed
+
+- When you tune, the part of the waterfall that comes into view shows what
+  was there, instead of staying black until new lines fill it. Seventy3
+  now keeps a second, wider and coarser history (eight times the span, or
+  everything the RTL-SDR receives at the widest zooms) under the zoomed
+  one, matched to its noise floor, so turning the knob by up to a few spans
+  never leaves a gap. It costs about 2 % of one processor core.
+
 ## [0.3.4] - 2026-12-06
 
 ### Fixed

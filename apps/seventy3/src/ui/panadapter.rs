@@ -25,6 +25,8 @@ pub struct PanInput<'a> {
     pub trace: &'a Trace,
     pub show_peak: bool,
     pub waterfall: &'a Waterfall,
+    /// The wider, coarser history, drawn under `waterfall`.
+    pub context: &'a Waterfall,
     pub dial_hz: u64,
     pub mode: Option<Mode>,
     pub passband: Option<Passband>,
@@ -237,6 +239,9 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
 
     // ---- waterfall ----------------------------------------------------------
     painter.rect_filled(wf, CornerRadius::ZERO, Color32::BLACK);
+    // The wider history first: it shows wherever tuning has moved the
+    // zoomed history aside.
+    input.context.paint(&painter.with_clip_rect(wf), wf, dial, input.waterfall_lines, x_of);
     input.waterfall.paint(&painter.with_clip_rect(wf), wf, dial, input.waterfall_lines, x_of);
     if let Some(pb) = input.passband {
         for x in [x_of(pb.low_hz), x_of(pb.high_hz)] {

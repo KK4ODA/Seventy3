@@ -23,6 +23,7 @@ Developer options:
   --screenshot <file>    Save a PNG of the window, then quit
   --screenshot-after <s> Seconds to wait before the screenshot (default 6)
   --freq <Hz>            Demo rig's starting frequency
+  --demo-qsy <Hz>        Retune the demo rig by this much halfway to the screenshot
   --zoom <0-6>           Starting zoom level
   --size <W>x<H>         Window size in points (at least 980x600)
 ";
@@ -57,6 +58,7 @@ fn main() -> eframe::Result {
                 }
             }
             "--freq" => launch.demo_freq_hz = args.next().and_then(|v| v.parse().ok()),
+            "--demo-qsy" => launch.demo_qsy_hz = args.next().and_then(|v| v.parse().ok()),
             "--zoom" => launch.zoom = args.next().and_then(|v| v.parse().ok()),
             "--size" => {
                 let v = args.next().unwrap_or_default();

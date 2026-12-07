@@ -179,11 +179,47 @@ impl Decimator {
             std::mem::swap(samples, &mut self.scratch);
         }
     }
+
+    /// Like `process`, and also appends to `tap` the signal as it was after
+    /// the first `after` stages (0: before any).
+    pub fn process_tapped(&mut self, samples: &mut Vec<Complex32>, after: usize, tap: &mut Vec<Complex32>) {
+        if after == 0 {
+            tap.extend_from_slice(samples);
+        }
+        for (i, stage) in self.stages.iter_mut().enumerate() {
+            self.scratch.clear();
+            stage.process(samples, &mut self.scratch);
+            std::mem::swap(samples, &mut self.scratch);
+            if i + 1 == after {
+                tap.extend_from_slice(samples);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tap_sees_the_signal_part_way_down() {
+        let x: Vec<Complex32> = (0..40_000).map(|i| Complex32::new((i as f32 * 0.01).sin(), 0.0)).collect();
+        let mut full = Decimator::new(4);
+        let mut tapped = Decimator::new(4);
+        let mut early = Decimator::new(2);
+        let (mut a, mut b, mut c) = (x.clone(), x.clone(), x.clone());
+        let mut tap = Vec::new();
+        full.process(&mut a);
+        tapped.process_tapped(&mut b, 2, &mut tap);
+        early.process(&mut c);
+        assert_eq!(a, b, "the output is unchanged");
+        assert_eq!(tap, c, "the tap is the signal after two stages");
+        let mut none = Decimator::new(3);
+        let mut d = x.clone();
+        let mut tap0 = Vec::new();
+        none.process_tapped(&mut d, 0, &mut tap0);
+        assert_eq!(tap0, x, "tap 0 is the input");
+    }
 
     fn tone(freq: f64, fs: f64, n: usize) -> Vec<Complex32> {
         (0..n)
