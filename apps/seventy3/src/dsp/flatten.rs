@@ -171,7 +171,7 @@ mod tests {
                 -100.0 + h + jitter + extra(hz)
             })
             .collect();
-        SpectrumFrame { generation: 0, db, start_hz: start, col_hz: col }
+        SpectrumFrame { generation: 0, db, start_hz: start, col_hz: col, context: None }
     }
 
     fn wide(seed: u32, extra: impl Fn(f64) -> f32) -> SpectrumFrame {

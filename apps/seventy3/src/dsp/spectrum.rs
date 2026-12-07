@@ -7,6 +7,12 @@
 //!
 //! Every frame's frequency axis is "Hz relative to the dial", already
 //! un-mirrored, so the UI never has to think about the IF.
+//!
+//! Zoomed in, each frame also carries a *context* line: the same moment
+//! over a span eight times wider (or the whole capture), coarser, taken from
+//! an earlier decimation stage. The waterfall keeps it as a layer under the
+//! zoomed history, so when the dial moves, the strip that comes into view
+//! shows what was there rather than nothing.
 
 use std::sync::Arc;
 
@@ -21,6 +27,15 @@ pub const MAX_ZOOM: u32 = 8;
 /// Fraction of each band shown. The outer edges are lost to filter roll-off
 /// (the RTL-SDR's own at zoom 0, the halfband stages above that).
 const USABLE_FRACTION: f64 = 0.8;
+
+/// How many decimation stages wider the context line is than the view (at
+/// most): 3 is eight times the span.
+const CONTEXT_STAGES: u32 = 3;
+/// The context line's FFT length and greatest number of columns: fine
+/// enough that, eight times wider, it is about four times coarser than the
+/// view (near one column per pixel), so voices keep their look.
+const CONTEXT_FFT: usize = 16_384;
+const CONTEXT_COLUMNS: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainConfig {
@@ -76,6 +91,148 @@ pub struct SpectrumFrame {
     pub start_hz: f64,
     /// Width of each column, Hz.
     pub col_hz: f64,
+    /// The same moment over a wider span, coarser (see the module notes).
+    /// None at zoom 0, where the view is already the whole capture.
+    pub context: Option<ContextLine>,
+}
+
+/// A wider, coarser spectrum line, in the frame's terms (offsets from the
+/// dial). Its levels are its own: see [`level_offset`].
+#[derive(Debug, Clone)]
+pub struct ContextLine {
+    pub db: Vec<f32>,
+    pub start_hz: f64,
+    pub col_hz: f64,
+}
+
+/// What to add to a context line's levels so its noise floor matches the
+/// frame's (wider bins hold more noise): the difference of their medians,
+/// the context's taken over the frame's span only. None if they don't
+/// overlap.
+pub fn level_offset(frame: &SpectrumFrame, ctx: &ContextLine) -> Option<f32> {
+    let lo = frame.start_hz - frame.col_hz / 2.0;
+    let hi = frame.start_hz + (frame.db.len() as f64 - 0.5) * frame.col_hz;
+    let mut c: Vec<f32> = ctx
+        .db
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| (lo..=hi).contains(&(ctx.start_hz + *i as f64 * ctx.col_hz)))
+        .map(|(_, &d)| d)
+        .collect();
+    if c.len() < 8 || frame.db.is_empty() {
+        return None;
+    }
+    let mut f = frame.db.clone();
+    Some(median(&mut f) - median(&mut c))
+}
+
+fn median(v: &mut [f32]) -> f32 {
+    let mid = v.len() / 2;
+    *v.select_nth_unstable_by(mid, f32::total_cmp).1
+}
+
+/// The context line's half of the chain: taps the decimator a few stages
+/// early and, once per frame, transforms the newest samples there.
+struct Context {
+    /// Decimation stages before the tap.
+    after: usize,
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    norm: f32,
+    /// The newest samples at the tap (up to two FFT lengths).
+    buf: Vec<Complex32>,
+    work: Vec<Complex32>,
+    scratch: Vec<Complex32>,
+    power: Vec<f32>,
+    first_bin: usize,
+    pool: usize,
+    columns: usize,
+    start_hz: f64,
+    col_hz: f64,
+}
+
+impl Context {
+    fn new(cfg: &ChainConfig) -> Option<Context> {
+        let zoom = cfg.zoom.min(MAX_ZOOM);
+        if zoom == 0 {
+            return None;
+        }
+        let after = zoom - zoom.min(CONTEXT_STAGES);
+        let wide = ChainConfig { zoom: after, ..cfg.clone() };
+        let n = CONTEXT_FFT;
+        let bin_hz = wide.decimated_rate() / n as f64;
+        let half_bins = ((wide.half_span_hz() / bin_hz).floor() as usize).min(n / 2 - 1);
+        let count = 2 * half_bins + 1;
+        let pool = count.div_ceil(CONTEXT_COLUMNS);
+        let columns = count / pool;
+        let used = columns * pool;
+        let first_bin = n / 2 - used / 2;
+        let start_hz = (first_bin as f64 + (pool as f64 - 1.0) / 2.0 - (n / 2) as f64) * bin_hz;
+        let fft = FftPlanner::new().plan_fft_forward(n);
+        let window = blackman_harris(n);
+        let wsum: f32 = window.iter().sum();
+        let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
+        Some(Context {
+            after: after as usize,
+            fft,
+            window,
+            norm: 1.0 / (wsum * wsum),
+            buf: Vec::with_capacity(3 * n),
+            work: vec![Complex32::default(); n],
+            scratch,
+            power: vec![0.0; n],
+            first_bin,
+            pool,
+            columns,
+            start_hz,
+            col_hz: pool as f64 * bin_hz,
+        })
+    }
+
+    fn take(&mut self, tapped: &mut Vec<Complex32>) {
+        self.buf.append(tapped);
+        let keep = 2 * self.window.len();
+        if self.buf.len() > keep {
+            self.buf.drain(..self.buf.len() - keep);
+        }
+    }
+
+    /// The newest samples as a line: up to two FFTs at 50 % overlap,
+    /// averaged.
+    fn line(&mut self) -> Option<ContextLine> {
+        let n = self.window.len();
+        if self.buf.len() < n {
+            return None;
+        }
+        self.power.iter_mut().for_each(|p| *p = 0.0);
+        let mut count = 0;
+        let half = n / 2;
+        let mut end = self.buf.len();
+        while end >= n && count < 2 {
+            let src = &self.buf[end - n..end];
+            for ((w, s), win) in self.work.iter_mut().zip(src).zip(&self.window) {
+                *w = s * *win;
+            }
+            self.fft.process_with_scratch(&mut self.work, &mut self.scratch);
+            for (i, x) in self.work.iter().enumerate() {
+                self.power[(i + half) % n] += x.norm_sqr();
+            }
+            count += 1;
+            end -= half;
+        }
+        let scale = self.norm / count as f32;
+        // Averaged, not the strongest bin as the view does: wider columns
+        // that kept their peak would turn a voice's thin harmonics into
+        // solid blocks, much bolder than the view beside them.
+        let db = (0..self.columns)
+            .map(|c| {
+                let lo = self.first_bin + c * self.pool;
+                let mean = self.power[lo..lo + self.pool].iter().sum::<f32>() / self.pool as f32;
+                10.0 * (mean * scale + 1e-20).log10()
+            })
+            .collect();
+        Some(ContextLine { db, start_hz: self.start_hz, col_hz: self.col_hz })
+    }
 }
 
 impl SpectrumFrame {
@@ -110,6 +267,8 @@ pub struct SpectrumChain {
     columns: usize,
     start_hz: f64,
     col_hz: f64,
+    context: Option<Context>,
+    tapped: Vec<Complex32>,
 }
 
 impl SpectrumChain {
@@ -155,6 +314,8 @@ impl SpectrumChain {
             columns,
             start_hz,
             col_hz: pool as f64 * bin_hz,
+            context: Context::new(&cfg),
+            tapped: Vec::new(),
             cfg,
             generation,
         }
@@ -177,7 +338,13 @@ impl SpectrumChain {
                 s.im = -s.im;
             }
         }
-        self.decim.process(&mut block);
+        match &mut self.context {
+            Some(ctx) => {
+                self.decim.process_tapped(&mut block, ctx.after, &mut self.tapped);
+                ctx.take(&mut self.tapped);
+            }
+            None => self.decim.process(&mut block),
+        }
         self.pending.extend_from_slice(&block);
 
         let n = self.n;
@@ -218,7 +385,8 @@ impl SpectrumChain {
         self.power.iter_mut().for_each(|p| *p = 0.0);
         self.power_count = 0;
         self.since_frame = 0;
-        SpectrumFrame { generation: self.generation, db, start_hz: self.start_hz, col_hz: self.col_hz }
+        let context = self.context.as_mut().and_then(Context::line);
+        SpectrumFrame { generation: self.generation, db, start_hz: self.start_hz, col_hz: self.col_hz, context }
     }
 }
 
@@ -350,6 +518,55 @@ mod tests {
         let frames = run(cfg(0, true), input);
         // One second of input at 25 frames per second.
         assert!((22..=27).contains(&frames.len()), "{} frames", frames.len());
+    }
+
+    #[test]
+    fn context_shows_what_lies_beyond_the_zoomed_span() {
+        let map = IfMap::default();
+        let fs = 2_400_000.0;
+        let rtl = map.if_center_hz + 150_000.0;
+        // Zoom 5: a 60 kHz view. A carrier 45 kHz above the dial is off it,
+        // but on the context line (eight times as wide).
+        let c = cfg(5, true);
+        let input = if_samples(&map, 14_285_000.0, 14_330_000.0, rtl, fs, 480_000, 0.5);
+        let frames = run(c.clone(), input);
+        let last = frames.last().unwrap();
+        let view_hi = last.column_hz(last.db.len() - 1);
+        assert!(view_hi < 45_000.0, "the carrier should be off the view (it ends at {view_hi})");
+        let ctx = last.context.as_ref().expect("a context line when zoomed in");
+        let ctx_hi = ctx.start_hz + (ctx.db.len() - 1) as f64 * ctx.col_hz;
+        assert!(ctx_hi > 7.0 * view_hi, "context reaches {ctx_hi}, view {view_hi}");
+        assert!(ctx.start_hz < -7.0 * view_hi);
+        let (i, db) = ctx.db.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        let f = ctx.start_hz + i as f64 * ctx.col_hz;
+        assert!((f - 45_000.0).abs() <= ctx.col_hz, "context peak at {f} (column {} Hz)", ctx.col_hz);
+        assert!(*db > -20.0, "carrier at {db} dB");
+        // Every frame has one, and none at zoom 0 (already everything).
+        assert!(frames.iter().all(|f| f.context.is_some()));
+        let wide = run(cfg(0, true), if_samples(&map, 14e6, 14e6, rtl, fs, 120_000, 0.5));
+        assert!(wide.iter().all(|f| f.context.is_none()));
+    }
+
+    #[test]
+    fn context_levels_can_be_matched_to_the_view() {
+        // Noise: the context's wider bins hold more of it, so its floor is
+        // higher; the offset brings it down to the view's.
+        let mut seed = 1u32;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32 - 0.5) * 0.02
+        };
+        let input: Vec<Complex32> = (0..480_000).map(|_| Complex32::new(noise(), noise())).collect();
+        let frames = run(cfg(5, true), input);
+        let f = frames.last().unwrap();
+        let ctx = f.context.as_ref().unwrap();
+        let off = level_offset(f, ctx).unwrap();
+        assert!(off < -3.0, "context floor should sit higher: offset {off}");
+        let mut view = f.db.clone();
+        let mut shifted: Vec<f32> = ctx.db.iter().map(|d| d + off).collect();
+        assert!((median(&mut view) - median(&mut shifted)).abs() < 3.0);
     }
 
     #[test]

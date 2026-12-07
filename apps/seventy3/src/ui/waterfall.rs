@@ -4,6 +4,10 @@
 //! lines are offset by how far the dial has moved since, so the history
 //! stays aligned to RF as you tune (signals don't jump sideways), with no
 //! re-upload of the texture.
+//!
+//! The app keeps two: the zoomed history, and under it a wider, coarser
+//! one (the frames' context lines), which shows through wherever tuning
+//! has moved the zoomed history aside.
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, pos2};
 
@@ -111,6 +115,17 @@ impl Waterfall {
         if !self.all_dirty {
             self.dirty.push(self.head);
         }
+    }
+
+    /// Adds a line with nothing to show, to keep in step with another
+    /// waterfall (the context layer when a frame has no context line).
+    pub fn push_blank(&mut self) {
+        if self.width == 0 {
+            return;
+        }
+        self.head = (self.head + LINES - 1) % LINES;
+        self.line_dial[self.head] = f64::NAN;
+        self.line_tx[self.head] = false;
     }
 
     /// Sends changed lines to the GPU.
