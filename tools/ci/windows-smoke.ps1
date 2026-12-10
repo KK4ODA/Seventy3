@@ -147,6 +147,7 @@ Test-App "lite" "seventy3-lite.exe" @() 6 $liteLog
 Test-App "lite-library" "seventy3-lite.exe" @("--library") 6 $liteLog
 Test-App "lite-settings" "seventy3-lite.exe" @("--settings") 6 $liteLog
 Test-App "lite-radio" "seventy3-lite.exe" @("--radio") 6 $liteLog
+Test-App "lite-about" "seventy3-lite.exe" @("--about") 6 $liteLog
 
 Unregister-Event -SourceIdentifier S73Start
 

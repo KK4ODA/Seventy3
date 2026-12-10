@@ -190,7 +190,13 @@ pub struct LiteApp {
     devices: Option<DeviceList>,
     devices_rx: Option<std::sync::mpsc::Receiver<DeviceList>>,
     updater: Updater,
+    /// This copy can replace itself (Windows, or the Linux AppImage); else
+    /// updates are offered as a download.
+    can_install: bool,
     update_dismissed: bool,
+    /// Install was clicked: a failure is shown in the bar, not only in
+    /// Settings.
+    install_requested: bool,
     bypass_latched: bool,
     spectrum: Spectrum,
     monitor_tap: Option<MonitorTap>,
@@ -304,6 +310,10 @@ impl LiteApp {
                 settings_open = true;
                 tab = Tab::Radio;
             }
+            Some("about") => {
+                settings_open = true;
+                tab = Tab::About;
+            }
             _ => {}
         }
         let mut toasts = Vec::new();
@@ -329,7 +339,9 @@ impl LiteApp {
             devices: None,
             devices_rx: None,
             updater,
+            can_install,
             update_dismissed: false,
+            install_requested: false,
             bypass_latched: false,
             spectrum: Spectrum::new(),
             monitor_tap: None,
@@ -891,33 +903,67 @@ impl LiteApp {
         }
     }
 
+    /// The bar under the top row while an update is on offer, being
+    /// installed, or waiting for a restart. "Later" hides it until the next
+    /// check; Settings > About has the same controls.
     fn update_banner(&mut self, ui: &mut Ui) {
         let state = self.updater.state();
-        match state {
-            UpdateState::Available(a) if !self.update_dismissed => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Seventy3 Lite {} is available.", a.version())).strong());
-                    if cfg!(target_os = "macos") {
-                        ui.hyperlink_to("Download", &a.page_url);
-                    } else if ui.button("Install and restart").clicked() {
-                        self.updater.install();
-                    }
-                    ui.hyperlink_to("What's new", &a.page_url);
-                    if ui.button("Later").clicked() {
-                        self.update_dismissed = true;
-                    }
-                });
+        let show = match &state {
+            UpdateState::Available(_) => !self.update_dismissed,
+            UpdateState::Downloading { .. } | UpdateState::Installed { .. } => true,
+            UpdateState::Failed(_) => self.install_requested,
+            _ => false,
+        };
+        if !show {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if let UpdateState::Available(a) = &state {
+                ui.label(RichText::new(format!("Seventy3 Lite {} is available.", a.version())).strong());
             }
-            UpdateState::Downloading { done, total, .. } => {
-                ui.label(format!("Downloading the update… {:.0} %", 100.0 * done as f64 / total.max(1) as f64));
+            self.update_controls(ui, &state);
+            if let UpdateState::Failed(e) = &state {
+                ui.label(RichText::new(format!("The update didn't install: {e}")).color(theme::WARN));
+                ui.hyperlink_to("Releases page", update::RELEASES_PAGE);
+                if ui.button("Close").clicked() {
+                    self.install_requested = false;
+                }
+            }
+            if let UpdateState::Available(a) = &state {
+                ui.hyperlink_to("What's new", &a.page_url);
+                if ui.button("Later").clicked() {
+                    self.update_dismissed = true;
+                }
+            }
+        });
+    }
+
+    /// What can be done about an update in `state`: install it (or download
+    /// it, where this copy can't replace itself), follow the download,
+    /// restart into it.
+    fn update_controls(&mut self, ui: &mut Ui, state: &UpdateState) {
+        match state {
+            UpdateState::Available(a) if self.can_install => {
+                if ui.button(RichText::new(format!("Install {} and restart", a.version())).strong()).clicked() {
+                    self.update_dismissed = false;
+                    self.install_requested = true;
+                    self.updater.install();
+                }
+            }
+            UpdateState::Available(a) => {
+                ui.hyperlink_to(format!("Download {}", a.version()), &a.page_url).on_hover_text(
+                    "This copy can't replace itself (on macOS, or on Linux when not run as the AppImage): \
+                     download the new version and put it in place of this one.",
+                );
+            }
+            UpdateState::Downloading { version, done, total } => {
+                ui.label(format!("Downloading {version}… {:.0} %", 100.0 * *done as f64 / (*total).max(1) as f64));
             }
             UpdateState::Installed { version } => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Seventy3 Lite {version} is installed.")).strong());
-                    if ui.button("Restart now").clicked() {
-                        self.restart(ui.ctx());
-                    }
-                });
+                ui.label(RichText::new(format!("Seventy3 Lite {version} is installed.")).strong());
+                if ui.button("Restart now").clicked() {
+                    self.restart(ui.ctx());
+                }
             }
             _ => {}
         }
@@ -1113,15 +1159,16 @@ impl LiteApp {
                 self.update_dismissed = false;
                 self.updater.check_now();
             }
-            ui.label(match st {
-                UpdateState::Checking => "Checking…".to_string(),
-                UpdateState::UpToDate => "Up to date".into(),
-                UpdateState::Available(a) => format!("{} is available", a.version()),
-                UpdateState::Failed(e) => e,
-                UpdateState::Installed { version } => format!("{version} installed; restart to run it"),
-                _ => String::new(),
-            });
+            let (text, color) = match &st {
+                UpdateState::Checking => ("Checking…".to_string(), theme::TEXT_DIM),
+                UpdateState::UpToDate => ("Up to date".into(), theme::OK),
+                UpdateState::Available(a) => (format!("{} is available", a.version()), theme::ACCENT),
+                UpdateState::Failed(e) => (e.clone(), theme::WARN),
+                _ => (String::new(), theme::TEXT_DIM),
+            };
+            ui.label(RichText::new(text).color(color));
         });
+        ui.horizontal(|ui| self.update_controls(ui, &st));
         ui.add_space(8.0);
         ui.label(RichText::new("Licence").strong());
         ui.label(
@@ -1211,6 +1258,15 @@ impl eframe::App for LiteApp {
             && self.updater.last_check().is_none()
         {
             self.updater.check_now();
+        }
+
+        // Installed after a click on "Install and restart": restart, unless a
+        // recording is running (then "Restart now" waits in the bar).
+        if self.install_requested
+            && status.recording.is_none()
+            && matches!(self.updater.state(), UpdateState::Installed { .. })
+        {
+            self.restart(&ctx);
         }
 
         egui::Panel::top("lite_top")

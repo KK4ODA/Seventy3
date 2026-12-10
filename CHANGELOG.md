@@ -4,6 +4,18 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.3.6] - 2026-12-10
+
+### Fixed
+
+- Seventy3 Lite: Settings > About said a new version was available but had
+  no way to install it; it now has **Install and restart** (or a download
+  link where Lite can't replace itself), as the bar at the top of the
+  window does. After installing, Lite restarts by itself, unless a
+  recording is running. If an install fails, the bar says why instead of
+  disappearing. On Linux, a copy not run as the AppImage now offers the
+  download rather than an install that can't work.
+
 ## [0.3.5] - 2026-12-07
 
 ### Changed
