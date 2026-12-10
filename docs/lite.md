@@ -46,8 +46,12 @@ Built on Ubuntu 22.04: it runs on that and newer systems.
    any audio input). If you said no, turn it on in System Settings >
    Privacy & Security > Microphone.
 
-Updates on macOS: Lite tells you when a new version is out and links to it;
-download it and replace the app in Applications.
+Updates: on Windows and with the Linux AppImage, Lite offers a new version
+in a bar at the top of its window and in Settings > About: **Install and
+restart** downloads it, checks its signature, replaces the program and
+starts the new one (after any recording in progress has finished). On
+macOS, and on Linux when Lite isn't run as the AppImage, it links to the
+download instead: download it and replace the app.
 
 ## Using it
 
