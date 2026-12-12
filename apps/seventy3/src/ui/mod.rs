@@ -2121,7 +2121,7 @@ impl eframe::App for App {
                     .stroke(Stroke::new(1.0, theme::BORDER)),
             )
             .show(ui, |ui| self.tool_bar(ui, &rig));
-        if self.settings.voice.tx.enabled {
+        if self.launch.screenshot.is_none() || self.settings.voice.tx.enabled {
             egui::Panel::top("voice")
                 .frame(
                     egui::Frame::new()
@@ -2132,7 +2132,6 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new("Headset").color(theme::TEXT_DIM));
                         self.voice.bar(ui, &mut self.settings.voice, &view);
                         ui.separator();
                         let st = self.audio.status();

@@ -14,8 +14,9 @@ talk, and hear the band in the same headset.
 1. **Receive audio to the headset.** Settings > Audio: *Speakers* = the
    headset (a USB headset isn't chosen automatically, so pick it by name).
 2. **Turn on headset transmit.**
-   - Seventy3: Settings > **Headset TX** > *Send the headset microphone to
-     the radio*. From then on PTT keys the TS-480 with `TX1;`, so it takes
+   - Seventy3: click **Headset** at the start of the headset row, under
+     the toolbar (the same switch as Settings > **Headset TX** > *Send the
+     headset microphone to the radio*). From then on PTT keys the TS-480 with `TX1;`, so it takes
      its audio from the data port instead of the front-panel microphone.
      Untick it to go back to the rig's microphone (`TX0;`). The Tune button
      always uses `TX0;`.
@@ -32,6 +33,11 @@ talk, and hear the band in the same headset.
    hard the compressor works; the TX meter shows the compression in dB.
 
 ## Using it
+
+The headset row on the main window has everything for operating: **Headset**
+(on/off), **VOX**, the keyer buttons **F1** to **F4**, **↻ Repeat** and the
+TX meter, then **QSO rec**. In Lite the row is at the bottom of the window
+once transmit is on.
 
 - **Space** (hold) or the **PTT** button transmits. **Esc** always unkeys,
   stops the keyer and turns VOX off.

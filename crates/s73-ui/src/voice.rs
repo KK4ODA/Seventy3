@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Key, RichText, Ui};
+use egui::{Color32, Key, RichText, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
 use s73_audio::AudioEngine;
@@ -324,28 +324,41 @@ impl Voice {
         }
     }
 
-    /// The everyday controls: VOX, the keyer buttons and the TX meter.
+    /// The everyday controls, for the main window: the headset on/off
+    /// switch, VOX, the keyer buttons, repeat and the TX meter. With the
+    /// headset off, the rest show but are greyed out.
     pub fn bar(&mut self, ui: &mut Ui, s: &mut VoiceSettings, radio: &RadioView) {
+        let head = if s.tx.enabled { RichText::new("Headset").strong() } else { RichText::new("Headset") };
+        ui.toggle_value(&mut s.tx.enabled, head).on_hover_text(
+            "Talk through the computer's headset: the headset microphone goes to the radio when you transmit. \
+             Off: the radio uses its own microphone. Devices and levels are in Settings.",
+        );
         let on = s.tx.enabled;
         ui.add_enabled_ui(on, |ui| {
+            let vox_text = if self.vox_keyed() {
+                RichText::new("VOX").color(theme::TX).strong()
+            } else if s.tx.vox {
+                RichText::new("VOX").strong()
+            } else {
+                RichText::new("VOX")
+            };
             let vox = ui
-                .toggle_value(
-                    &mut s.tx.vox,
-                    if self.vox_keyed() {
-                        RichText::new("VOX").color(theme::TX).strong()
-                    } else {
-                        RichText::new("VOX")
-                    },
-                )
-                .on_hover_text("Transmit when you speak into the headset. Esc turns it off.")
-                .on_disabled_hover_text("Turn on transmit audio in Settings first");
-            if vox.changed() && !s.tx.vox {
-                self.notice = None;
+                .add(egui::Button::selectable(s.tx.vox, vox_text).min_size(vec2(48.0, 24.0)))
+                .on_hover_text("Transmit when you speak into the headset. Click again (or Esc) to turn it off.")
+                .on_disabled_hover_text("Turn the headset on first");
+            if vox.clicked() {
+                s.tx.vox = !s.tx.vox;
+                if !s.tx.vox {
+                    self.notice = None;
+                }
             }
+            ui.separator();
             for i in 0..MESSAGES {
                 let active = matches!(self.keyer, Keyer::Playing { i: j, .. } | Keyer::Waiting { i: j, .. } if j == i);
-                let text = format!("F{} {}", i + 1, s.labels[i]);
-                let mut b = egui::Button::new(RichText::new(text).small());
+                let have = self.messages[i].is_some();
+                let label = format!("F{} {}", i + 1, s.labels[i]);
+                let text = if have { RichText::new(label) } else { RichText::new(label).color(theme::TEXT_FAINT) };
+                let mut b = egui::Button::new(text).min_size(vec2(64.0, 24.0));
                 if active {
                     b = b.fill(if matches!(self.keyer, Keyer::Playing { .. }) {
                         theme::TX
@@ -355,25 +368,34 @@ impl Voice {
                 }
                 let hover = match &self.messages[i] {
                     Some(m) => format!(
-                        "Transmit message {} ({:.1} s). Click again or press Esc to stop.",
+                        "Transmit message {} ({:.1} s), or press F{}. Click again or press Esc to stop.",
                         i + 1,
-                        m.len() as f32 / s73_dsp::chain::RATE as f32
+                        m.len() as f32 / s73_dsp::chain::RATE as f32,
+                        i + 1
                     ),
-                    None => format!("Message {} isn't recorded yet (Settings, Transmit)", i + 1),
+                    None => format!("Message {} isn't recorded yet: record it in Settings (Headset TX)", i + 1),
                 };
-                if ui.add_enabled(self.messages[i].is_some(), b).on_hover_text(hover).clicked() {
+                if ui.add(b).on_hover_text(hover).on_disabled_hover_text("Turn the headset on first").clicked() {
                     self.play(i, s, radio);
                 }
             }
-            ui.toggle_value(&mut s.repeat, "↻").on_hover_text(format!(
-                "Repeat the message, listening {:.0} s between calls, until someone answers (VOX or Space) or {} calls",
-                s.repeat_gap_s, s.repeat_max
-            ));
+            let rep = if s.repeat { RichText::new("↻ Repeat").strong() } else { RichText::new("↻ Repeat") };
+            if ui
+                .add(egui::Button::selectable(s.repeat, rep).min_size(vec2(64.0, 24.0)))
+                .on_hover_text(format!(
+                    "Repeat the message (calling CQ), listening {:.0} s between calls, until someone answers \
+                     (VOX or Space) or {} calls",
+                    s.repeat_gap_s, s.repeat_max
+                ))
+                .clicked()
+            {
+                s.repeat = !s.repeat;
+            }
             if let Keyer::Waiting { until, .. } = self.keyer {
                 let left = until.saturating_duration_since(Instant::now()).as_secs_f32();
                 ui.label(RichText::new(format!("next call {left:.0} s")).small().color(theme::TEXT_DIM));
             }
-            tx_meter(ui, &self.status, 70.0);
+            tx_meter(ui, &self.status, 90.0);
         });
         if let Some((text, color)) = &self.notice {
             ui.label(RichText::new(text).small().color(*color));
