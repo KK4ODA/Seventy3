@@ -44,10 +44,12 @@ There are no installers: each program is a single file.
 
 ## Status
 
-Version 0.3.6. The panadapter, CAT control and receive audio have been used
+Version 0.4.0. The panadapter, CAT control and receive audio have been used
 on a real TS-480 with an RTL-SDR on the IF tap. New in 0.3: recording and
 the recording library, measuring and tuning noise reduction (`s73`), the
 Audio Lab, NR profiles, and Seventy3 Lite for Windows, Linux and macOS.
+New in 0.4: transmitting from the laptop headset, with VOX, a voice keyer
+and QSO recording, in Seventy3 and (if you turn it on) in Lite.
 These are covered by automated tests and have run on simulated sound cards
 and the built-in simulator, **but not yet on real hardware**: reports of
 how they behave with real radios and sound cards are welcome. What changed
