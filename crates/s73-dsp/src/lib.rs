@@ -22,6 +22,7 @@ pub mod profile;
 mod rig_agc_sim;
 pub mod rng;
 pub mod test_signals;
+pub mod txchain;
 
 pub use chain::{BLOCK, Chain, DspSettings, Nr2Settings, NrMode, RATE};
 pub use nr4::Nr4Config;

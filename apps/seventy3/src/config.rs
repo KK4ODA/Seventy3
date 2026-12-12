@@ -209,6 +209,8 @@ pub struct Settings {
     pub updates: UpdateSettings,
     pub tune: TuneSettings,
     pub audio: crate::audio::AudioSettings,
+    /// Transmitting from the laptop headset: microphone, VOX, voice keyer.
+    pub voice: s73_ui::voice::VoiceSettings,
 }
 
 impl Default for Settings {
@@ -229,6 +231,7 @@ impl Default for Settings {
             updates: UpdateSettings::default(),
             tune: TuneSettings::default(),
             audio: crate::audio::AudioSettings::default(),
+            voice: s73_ui::voice::VoiceSettings::default(),
         }
     }
 }

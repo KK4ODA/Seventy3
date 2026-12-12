@@ -28,7 +28,8 @@ use serde::{Deserialize, Serialize};
 use s73_dsp::blocks::{ChannelSel, Resampler};
 use s73_dsp::chain::{BLOCK, DspSettings, RATE};
 use s73_eval::recording::Kind;
-use s73_eval::writer::Ended;
+use s73_eval::wav::Encoding;
+use s73_eval::writer::{Ended, StreamSpec, StreamWriter};
 
 use crate::pipeline::{
     DeviceFormat, Pipeline, PlayRequest, PlayStatus, Player, PrerollRequest, RecResult, RecStatus, RecordRequest,
@@ -164,6 +165,8 @@ pub struct AudioStatus {
     pub playing: Option<PlayStatus>,
     /// Seconds of input in the pre-roll buffer.
     pub preroll_s: f32,
+    /// The QSO log being written: the file and its length in seconds.
+    pub qso_log: Option<(std::path::PathBuf, f64)>,
 }
 
 /// The sound cards on this computer.
@@ -179,7 +182,7 @@ pub struct DeviceInfo {
     pub usb: bool,
 }
 
-fn info(dev: &cpal::Device) -> Option<DeviceInfo> {
+pub(crate) fn info(dev: &cpal::Device) -> Option<DeviceInfo> {
     let d = dev.description().ok()?;
     let name = d.name().to_string();
     let usb = d.interface_type() == InterfaceType::Usb || looks_usb(&name);
@@ -315,11 +318,15 @@ enum Ctl {
     PlayTrack(usize),
     ReplaceTrack(usize, Arc<Vec<f32>>),
     StopPlayback,
+    TxTap(Option<crate::tx::TxTap>),
+    StartQsoLog(std::path::PathBuf),
+    StopQsoLog,
     Stop,
 }
 
 struct Shared {
     muted: AtomicBool,
+    on_air: AtomicBool,
     bypass: AtomicBool,
     monitor: Mutex<Vec<f32>>,
     status: Mutex<AudioStatus>,
@@ -337,6 +344,7 @@ impl AudioEngine {
         let (ctl, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             muted: AtomicBool::new(false),
+            on_air: AtomicBool::new(false),
             bypass: AtomicBool::new(false),
             monitor: Mutex::new(Vec::new()),
             status: Mutex::new(AudioStatus::default()),
@@ -400,6 +408,27 @@ impl AudioEngine {
         self.shared.muted.store(muted, Ordering::Relaxed);
     }
 
+    /// The radio is transmitting: the QSO log takes the transmitted audio
+    /// (from the TX tap) in place of the receive audio.
+    pub fn set_on_air(&self, on: bool) {
+        self.shared.on_air.store(on, Ordering::Relaxed);
+    }
+
+    /// Where the QSO log gets the transmitted audio (`TxEngine::tap`).
+    pub fn set_tx_tap(&self, tap: Option<crate::tx::TxTap>) {
+        self.send(Ctl::TxTap(tap));
+    }
+
+    /// Starts the QSO log: one mono WAV of both sides of the contact, what
+    /// you heard (after noise reduction) and what you sent.
+    pub fn start_qso_log(&self, path: std::path::PathBuf) {
+        self.send(Ctl::StartQsoLog(path));
+    }
+
+    pub fn stop_qso_log(&self) {
+        self.send(Ctl::StopQsoLog);
+    }
+
     /// Plays the input unprocessed (in step with the processed audio, so
     /// switching is instant and smooth). The chain keeps running.
     pub fn set_bypass(&self, on: bool) {
@@ -441,7 +470,7 @@ impl Drop for AudioEngine {
 
 /// Output buffer target. The callbacks of shared-mode Windows audio come
 /// every ~10 ms; 60 ms rides out scheduling hiccups.
-const OUT_TARGET_S: f64 = 0.06;
+pub(crate) const OUT_TARGET_S: f64 = 0.06;
 
 struct Streams {
     _input: Option<cpal::Stream>,
@@ -515,6 +544,31 @@ struct AudioThread {
     out: OutStage,
     scratch: Vec<f32>,
     stats_at: Instant,
+    qso: Option<QsoLog>,
+    tx_tap: Option<crate::tx::TxTap>,
+}
+
+/// Both sides of the contact in one file: the receive audio as heard, and
+/// while transmitting, the transmitted audio.
+struct QsoLog {
+    writer: StreamWriter,
+    path: std::path::PathBuf,
+}
+
+impl QsoLog {
+    fn push(&mut self, rx_block: &[f32], on_air: bool, tap: Option<&crate::tx::TxTap>) {
+        if on_air && let Some(Ok(mut t)) = tap.map(|t| t.lock()) {
+            let mut b = [0.0f32; BLOCK];
+            for v in b.iter_mut().take(rx_block.len()) {
+                *v = t.pop_front().unwrap_or(0.0);
+            }
+            self.writer.push(&b[..rx_block.len()]);
+        } else if on_air {
+            self.writer.push(&vec![0.0; rx_block.len()]);
+        } else {
+            self.writer.push(rx_block);
+        }
+    }
 }
 
 impl AudioThread {
@@ -531,6 +585,8 @@ impl AudioThread {
             out: OutStage::new(RATE),
             scratch: vec![0.0; 16_384],
             stats_at: Instant::now(),
+            qso: None,
+            tx_tap: None,
         }
     }
 
@@ -572,7 +628,18 @@ impl AudioThread {
                             p.replace(t, x);
                         }
                     }
+                    Ok(Ctl::TxTap(t)) => self.tx_tap = t,
+                    Ok(Ctl::StartQsoLog(path)) => {
+                        self.stop_qso_log(Ended::User);
+                        let spec = StreamSpec::new(path.clone(), RATE, 1, Encoding::Pcm16);
+                        match StreamWriter::start(spec) {
+                            Ok(writer) => self.qso = Some(QsoLog { writer, path }),
+                            Err(e) => self.pipe.report_error(format!("Couldn't start the QSO log: {e}")),
+                        }
+                    }
+                    Ok(Ctl::StopQsoLog) => self.stop_qso_log(Ended::User),
                     Ok(Ctl::Stop) | Err(TryRecvError::Disconnected) => {
+                        self.stop_qso_log(Ended::Shutdown);
                         self.pipe.stop_recording(Ended::Shutdown);
                         return;
                     }
@@ -610,7 +677,14 @@ impl AudioThread {
         }
     }
 
+    fn stop_qso_log(&mut self, why: Ended) {
+        if let Some(q) = self.qso.take() {
+            q.writer.finish(why);
+        }
+    }
+
     fn close(&mut self, error: Option<String>) {
+        self.stop_qso_log(Ended::DeviceLost);
         self.pipe.stop_recording(Ended::DeviceLost);
         self.stop_playback();
         self.streams = None;
@@ -729,7 +803,14 @@ impl AudioThread {
                 self.pipe.push_device(&self.scratch[..n]);
             }
             let out = &mut self.out;
-            self.pipe.run(|block| out.push(block, target_gain, st, true));
+            let on_air = self.shared.on_air.load(Ordering::Relaxed);
+            let (qso, tap) = (&mut self.qso, self.tx_tap.as_ref());
+            self.pipe.run(|block| {
+                if let Some(q) = qso.as_mut() {
+                    q.push(block, on_air, tap);
+                }
+                out.push(block, target_gain, st, true)
+            });
         }
 
         if let Some(r) = self.pipe.take_result() {
@@ -765,6 +846,7 @@ impl AudioThread {
                 last_recording: self.last_rec.clone(),
                 playing: self.player.as_ref().map(Player::status),
                 preroll_s: self.pipe.preroll_s() as f32,
+                qso_log: self.qso.as_ref().map(|q| (q.path.clone(), q.writer.status().frames as f64 / f64::from(RATE))),
             };
             self.set_status(|s| *s = status);
             self.stats_at = Instant::now();
@@ -772,7 +854,7 @@ impl AudioThread {
     }
 }
 
-fn find_device(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Device> {
+pub(crate) fn find_device(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Device> {
     let mut devs = if input { host.input_devices().ok()? } else { host.output_devices().ok()? };
     devs.find(|d| d.description().is_ok_and(|x| x.name() == name))
 }
@@ -873,7 +955,7 @@ fn stream_config(cfg: &cpal::SupportedStreamConfig) -> cpal::StreamConfig {
 
 /// Opens a stream with the preferred buffer size, or with the device's
 /// default if that is refused.
-fn with_fallback<T>(
+pub(crate) fn with_fallback<T>(
     cfg: &cpal::SupportedStreamConfig,
     mut make: impl FnMut(cpal::StreamConfig) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -887,7 +969,7 @@ fn with_fallback<T>(
     })
 }
 
-fn build_input(
+pub(crate) fn build_input(
     dev: &cpal::Device,
     cfg: &cpal::SupportedStreamConfig,
     sc: cpal::StreamConfig,
@@ -946,7 +1028,7 @@ fn build_input(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_output(
+pub(crate) fn build_output(
     dev: &cpal::Device,
     cfg: &cpal::SupportedStreamConfig,
     sc: cpal::StreamConfig,

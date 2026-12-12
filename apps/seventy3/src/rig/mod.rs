@@ -70,6 +70,8 @@ pub struct RigState {
     pub ptt_since: Option<Instant>,
     /// The transmit timeout unkeyed the rig. Cleared by the next PTT.
     pub tx_timed_out: bool,
+    /// Why the last PTT was refused, if it was. Cleared by the next PTT.
+    pub ptt_error: Option<String>,
     /// A tune carrier is on the air (or about to be).
     pub tuning: bool,
     /// Why the last tune didn't happen, if it didn't.
@@ -92,11 +94,24 @@ impl RigState {
     }
 }
 
+/// Where the rig takes its transmit audio from when Seventy3 keys it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum TxSource {
+    /// The microphone on the rig's front panel (`TX0;`).
+    #[default]
+    RigMic,
+    /// The data port, fed by the computer's sound card (`TX1;`): the
+    /// laptop headset and the voice keyer.
+    DataPort,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum RigCommand {
     SetFreq(u64),
     SetMode(Mode),
     Ptt(bool),
+    /// Where the next PTT takes its audio from. A tune always uses `TX0;`.
+    SetTxSource(TxSource),
     /// Key a steady low-power carrier for an antenna tuner: switch to
     /// `mode`, drop to `power_w`, transmit for at most `duration`, then put
     /// the power and mode back.
@@ -153,6 +168,15 @@ impl RigHandle {
         self.send(RigCommand::Ptt(on));
     }
 
+    pub fn set_tx_source(&self, source: TxSource) {
+        self.send(RigCommand::SetTxSource(source));
+    }
+
+    /// A handle that can only key and unkey, for other threads (VOX).
+    pub fn ptt_switch(&self) -> PttSwitch {
+        PttSwitch(self.tx.clone())
+    }
+
     pub fn tune(&self, power_w: u16, mode: Mode, duration: Duration) {
         self.send(RigCommand::Tune { power_w, mode, duration });
     }
@@ -165,6 +189,16 @@ impl RigHandle {
     /// land in `state().settings`.
     pub fn read_settings(&self) {
         self.send(RigCommand::ReadSettings);
+    }
+}
+
+/// Keys and unkeys the rig from another thread.
+#[derive(Clone)]
+pub struct PttSwitch(Sender<RigCommand>);
+
+impl PttSwitch {
+    pub fn ptt(&self, on: bool) {
+        let _ = self.0.send(RigCommand::Ptt(on));
     }
 }
 
@@ -287,6 +321,10 @@ struct Session<'a> {
     /// `TX0;` was just sent and polling is held off briefly, so that a `?;`
     /// arriving now can only be the rig's verdict on it.
     tx0_probe: Option<Instant>,
+    /// `TX1;` was just sent: a `?;` now means the rig can't transmit from
+    /// the data port.
+    tx1_probe: Option<Instant>,
+    tx_source: TxSource,
     ptt: bool,
     ptt_since: Option<Instant>,
     tune: Option<TuneJob>,
@@ -330,6 +368,8 @@ impl<'a> Session<'a> {
             last_written: None,
             plain_tx: false,
             tx0_probe: None,
+            tx1_probe: None,
+            tx_source: TxSource::RigMic,
             ptt: false,
             ptt_since: None,
             tune: None,
@@ -360,6 +400,7 @@ impl<'a> Session<'a> {
                     Ok(RigCommand::SetMode(m)) => mode = Some(m),
                     Ok(RigCommand::Ptt(false)) if self.tune.is_some() => tune_stop = true,
                     Ok(RigCommand::Ptt(on)) => ptt = Some(on),
+                    Ok(RigCommand::SetTxSource(src)) => self.tx_source = src,
                     Ok(RigCommand::Tune { power_w, mode, duration }) => tune = Some((power_w, mode, duration)),
                     Ok(RigCommand::TuneStop) => tune_stop = true,
                     Ok(RigCommand::ReadSettings) => self.settings_to_read = (0..cmd::SETTINGS.len()).collect(),
@@ -441,7 +482,10 @@ impl<'a> Session<'a> {
     fn apply_ptt(&mut self, ptt: Option<bool>) -> io::Result<()> {
         let Some(on) = ptt else { return Ok(()) };
         if on {
-            if self.plain_tx {
+            if self.tx_source == TxSource::DataPort && self.tune.is_none() {
+                self.write(cmd::TX_DATA)?;
+                self.tx1_probe = Some(Instant::now());
+            } else if self.plain_tx {
                 self.write(cmd::TX_PLAIN)?;
             } else {
                 self.write(cmd::TX_MIC)?;
@@ -459,6 +503,7 @@ impl<'a> Session<'a> {
         s.ptt_since = self.ptt_since;
         if on {
             s.tx_timed_out = false;
+            s.ptt_error = None;
         }
         drop(s);
         (self.notify)();
@@ -563,6 +608,12 @@ impl<'a> Session<'a> {
     }
 
     fn poll(&mut self) -> io::Result<()> {
+        if let Some(sent) = self.tx1_probe {
+            if sent.elapsed() < TX0_VERDICT_WAIT {
+                return Ok(());
+            }
+            self.tx1_probe = None;
+        }
         if let Some(sent) = self.tx0_probe {
             if sent.elapsed() < TX0_VERDICT_WAIT {
                 return Ok(());
@@ -714,6 +765,19 @@ impl<'a> Session<'a> {
             }
             Answer::Rejected => {
                 let last = self.last_written.as_ref().map(|(c, _)| c.as_str());
+                if self.tx1_probe.take().is_some() {
+                    // No data-port transmit: unkey rather than send a dead
+                    // carrier from the front-panel mic.
+                    log::warn!("TX1; rejected; the rig can't transmit from the data port");
+                    s.ptt_error =
+                        Some("The rig refused TX1; (transmit from the data port), which headset transmit needs".into());
+                    drop(s);
+                    if self.ptt {
+                        let _ = self.apply_ptt(Some(false));
+                    }
+                    (self.notify)();
+                    return;
+                }
                 if self.tx0_probe.take().is_some() {
                     // Some firmware only knows plain TX;. Retry with it.
                     log::info!("TX0; rejected, falling back to TX;");
@@ -875,6 +939,54 @@ mod tests {
         wait_for("connect", || rig.state().connected);
         rig.ptt(true);
         wait_for("tx via TX;", || shared.transmitting.load(Ordering::Relaxed));
+        rig.ptt(false);
+        wait_for("rx", || !shared.transmitting.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn headset_keys_from_the_data_port_and_tune_from_the_mic() {
+        let (rig, shared) = sim_handle(fast());
+        wait_for("connect", || rig.state().connected);
+        rig.set_tx_source(TxSource::DataPort);
+        rig.ptt(true);
+        wait_for("tx", || shared.transmitting.load(Ordering::Relaxed));
+        assert_eq!(shared.tx_param.load(Ordering::Relaxed), b'1');
+        rig.ptt(false);
+        wait_for("rx", || !shared.transmitting.load(Ordering::Relaxed));
+        // A tune carrier never comes from the data port.
+        rig.tune(20, Mode::Am, Duration::from_millis(100));
+        wait_for("tune", || shared.transmitting.load(Ordering::Relaxed));
+        assert_eq!(shared.tx_param.load(Ordering::Relaxed), b'0');
+        wait_for("tune over", || !rig.state().tuning);
+        // And back to the rig's mic.
+        rig.set_tx_source(TxSource::RigMic);
+        rig.ptt(true);
+        wait_for("tx", || shared.transmitting.load(Ordering::Relaxed));
+        assert_eq!(shared.tx_param.load(Ordering::Relaxed), b'0');
+        rig.ptt(false);
+    }
+
+    #[test]
+    fn a_rig_without_data_port_transmit_unkeys() {
+        let (rig, shared) = sim_handle(fast());
+        shared.reject_tx1.store(true, Ordering::Relaxed);
+        wait_for("connect", || rig.state().connected);
+        rig.set_tx_source(TxSource::DataPort);
+        rig.ptt(true);
+        wait_for("unkeyed with an error", || {
+            let s = rig.state();
+            !s.ptt_engaged && s.ptt_error.as_deref().is_some_and(|e| e.contains("TX1"))
+        });
+        assert!(!shared.transmitting.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn ptt_switch_keys_from_another_thread() {
+        let (rig, shared) = sim_handle(fast());
+        wait_for("connect", || rig.state().connected);
+        let sw = rig.ptt_switch();
+        std::thread::spawn(move || sw.ptt(true)).join().unwrap();
+        wait_for("tx", || shared.transmitting.load(Ordering::Relaxed));
         rig.ptt(false);
         wait_for("rx", || !shared.transmitting.load(Ordering::Relaxed));
     }

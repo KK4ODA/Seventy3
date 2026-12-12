@@ -4,6 +4,8 @@
 
 pub mod engine;
 pub mod pipeline;
+pub mod tx;
 
 pub use engine::{AudioEngine, AudioSettings, AudioStatus, DeviceInfo, DeviceList, NO_INPUT, RecordingSettings};
 pub use pipeline::{MonitorTap, PlayRequest, PlayStatus, PrerollRequest, RecResult, RecStatus, RecordRequest};
+pub use tx::{TxAudioSettings, TxEngine, TxStatus, TxTap};

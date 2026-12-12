@@ -6,6 +6,7 @@ pub mod library;
 pub mod profiles;
 pub mod theme;
 pub mod tune;
+pub mod voice;
 
 /// Shows `contents` in a window of its own (a separate OS window where the
 /// platform allows, otherwise a window inside the main one). Sets `open` to

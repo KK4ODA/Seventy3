@@ -3676,6 +3676,7 @@ dependencies = [
  "s73-audio",
  "s73-dsp",
  "s73-eval",
+ "serde",
  "serde_json",
 ]
 

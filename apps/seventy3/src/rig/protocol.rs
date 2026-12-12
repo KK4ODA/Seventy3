@@ -287,6 +287,9 @@ pub mod cmd {
     pub const AUTO_INFO_OFF: &str = "AI0;";
     /// Transmit, taking audio from the microphone connector.
     pub const TX_MIC: &str = "TX0;";
+    /// Transmit, taking audio from the data port (ACC2: the DigiRig), for
+    /// the laptop headset.
+    pub const TX_DATA: &str = "TX1;";
     /// Transmit with the rig's default source (used if `TX0;` is rejected).
     pub const TX_PLAIN: &str = "TX;";
     pub const RX: &str = "RX;";
