@@ -4,6 +4,16 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.4.1] - 2026-12-12
+
+### Changed
+
+- The headset row is always on the main window: **Headset** switches the
+  headset microphone on and off right there, next to **VOX**, the keyer
+  buttons **F1** to **F4** and **↻ Repeat**, which are larger and easier to
+  hit. A keyer button for a message not yet recorded says where to record
+  it.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

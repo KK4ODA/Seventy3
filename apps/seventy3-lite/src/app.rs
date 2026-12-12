@@ -717,15 +717,7 @@ impl LiteApp {
                 ui.label(RichText::new("PTT problem").small().color(theme::TX)).on_hover_text(e.as_str());
             }
             ui.separator();
-            if self.settings.voice.tx.enabled {
-                self.voice.bar(ui, &mut self.settings.voice, &view);
-            } else {
-                ui.label(
-                    RichText::new("The radio's own microphone (headset: Settings > Transmit)")
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
-            }
+            self.voice.bar(ui, &mut self.settings.voice, &view);
             ui.separator();
             let stem =
                 format!("{:.1}kHz_{}", info.freq_hz.unwrap_or(0) as f64 / 1000.0, info.mode.as_deref().unwrap_or(""));
