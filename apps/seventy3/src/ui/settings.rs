@@ -19,6 +19,7 @@ pub enum Tab {
     Display,
     Tuning,
     Audio,
+    Transmit,
     About,
 }
 
@@ -68,6 +69,7 @@ pub fn show(
     gains: &[i32],
     audio: &AudioStatus,
     updates: &mut UpdatesView<'_>,
+    voice: &mut s73_ui::voice::Voice,
 ) {
     let mut open = ui_state.open;
     egui::Window::new("Settings").open(&mut open).resizable(false).collapsible(false).default_width(460.0).show(
@@ -80,6 +82,7 @@ pub fn show(
                     (Tab::Display, "Display"),
                     (Tab::Tuning, "Tuning"),
                     (Tab::Audio, "Audio"),
+                    (Tab::Transmit, "Headset TX"),
                     (Tab::About, "About"),
                 ] {
                     ui.selectable_value(&mut ui_state.tab, tab, name);
@@ -92,6 +95,7 @@ pub fn show(
                 Tab::Display => display_tab(ui, settings),
                 Tab::Tuning => tuning_tab(ui, settings),
                 Tab::Audio => audio_tab(ui, ui_state, settings, audio),
+                Tab::Transmit => transmit_tab(ui, ui_state, settings, voice),
                 Tab::About => about_tab(ui, settings, updates),
             }
         },
@@ -730,6 +734,22 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
         "Paired recordings keep the audio before and after noise reduction, sample-aligned, so \
          settings can be compared and tuned on real band conditions later.",
     );
+}
+
+fn transmit_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, voice: &mut s73_ui::voice::Voice) {
+    if st.devices.is_none() && st.devices_rx.is_none() {
+        st.refresh_devices();
+    }
+    st.poll_devices();
+    egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+        voice.settings_ui(
+            ui,
+            &mut s.voice,
+            st.devices.as_ref(),
+            "PTT then keys the TS-480 with TX1; so it takes its audio from the data port (the DigiRig), not the \
+             front-panel mic. Set the rig's data (ACC2) input level menu and the level here so the ALC barely moves on peaks. Space or PTT to talk, or VOX; Esc always stops.",
+        );
+    });
 }
 
 fn about_tab(ui: &mut Ui, s: &mut Settings, u: &mut UpdatesView<'_>) {

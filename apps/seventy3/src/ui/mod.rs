@@ -25,7 +25,7 @@ use crate::pota::{SpotFeed, now_unix};
 use crate::rig::protocol::Mode;
 use crate::rig::serial::SerialTransport;
 use crate::rig::sim::{SimRig, SimShared};
-use crate::rig::{Notify, Opener, RigHandle, RigOptions, RigState, Transport};
+use crate::rig::{Notify, Opener, PttSwitch, RigHandle, RigOptions, RigState, Transport, TxSource};
 use crate::sdr::rtl::RtlSource;
 use crate::sdr::synth::SynthSource;
 use crate::sdr::{IqSource, SdrHandle, SourceFactory};
@@ -34,6 +34,7 @@ use panadapter::{PanAction, PanInput, PanState, Trace, TuneTracker};
 use s73_audio::{PrerollRequest, RecResult, RecordRequest};
 use s73_eval::recording::{self, AppInfo, Kind, Recording, RigSnapshot};
 use s73_eval::time::Utc;
+use s73_ui::voice::{PttFn, RadioView, Voice};
 use settings::SettingsUi;
 use spots::SpotsState;
 use vfo::{VfoAction, VfoState};
@@ -113,6 +114,12 @@ pub struct App {
     sdr: SdrHandle,
     spots: SpotFeed,
     audio: AudioEngine,
+    /// Headset transmit audio, VOX and the voice keyer.
+    voice: Voice,
+    /// Where `voice` sends PTT: the current rig (rebuilt with the settings).
+    ptt_target: Arc<Mutex<Option<PttSwitch>>>,
+    /// The transmit audio source the rig was last told.
+    tx_source: Option<TxSource>,
     /// The radio is in a data mode (FSK), so NR may be off.
     data_mode: bool,
     notify: Notify,
@@ -266,6 +273,11 @@ fn build_spots(s: &Settings, notify: &Notify) -> SpotFeed {
 }
 
 /// The value at fraction `q` of the sorted values (q = 0.2: 20th percentile).
+/// What the voice controls need to know about the rig.
+fn radio_view(rig: &RigState) -> RadioView {
+    RadioView { connected: rig.connected, keyed: rig.ptt_engaged, busy: rig.tuning, timed_out: rig.tx_timed_out }
+}
+
 /// Audio settings to run with: none while taking a screenshot.
 fn audio_settings(s: &Settings, launch: &LaunchOptions, data_mode: bool) -> AudioSettings {
     let mut a = s.audio.clone();
@@ -398,6 +410,23 @@ impl App {
         let sdr = build_sdr(&settings, sim.as_ref(), &notify);
         let spots = build_spots(&settings, &notify);
         let audio = AudioEngine::start(audio_settings(&settings, &launch, false));
+        let ptt_target = Arc::new(Mutex::new(Some(rig.ptt_switch())));
+        let voice = {
+            let target = Arc::clone(&ptt_target);
+            let ptt: PttFn = Arc::new(move |on| {
+                if let Ok(t) = target.lock()
+                    && let Some(sw) = t.as_ref()
+                {
+                    sw.ptt(on);
+                }
+            });
+            let n = notify.clone();
+            let mut v = settings.voice.clone();
+            if launch.screenshot.is_some() {
+                v.tx.enabled = false;
+            }
+            Voice::new(&v, ptt, Arc::new(move || n()))
+        };
         let exe = std::env::current_exe().ok();
         if let Some(exe) = &exe {
             update::clean_up_after_update(exe.clone());
@@ -421,6 +450,9 @@ impl App {
             sdr,
             spots,
             audio,
+            voice,
+            ptt_target,
+            tx_source: None,
             data_mode: false,
             notify,
             waterfall: Waterfall::default(),
@@ -767,6 +799,10 @@ impl App {
             // Dropping the old handle unkeys the rig first.
             self.keyboard_ptt = false;
             self.rig = build_rig(s, self.sim.as_ref(), &self.notify);
+            if let Ok(mut t) = self.ptt_target.lock() {
+                *t = Some(self.rig.ptt_switch());
+            }
+            self.tx_source = None;
             self.rig_change = None;
             self.built.serial = s.serial.clone();
             self.built.poll_ms = s.poll_ms;
@@ -1023,7 +1059,8 @@ impl App {
             )
         });
         if esc {
-            // Always a way out of transmit.
+            // Always a way out of transmit (and out of VOX and the keyer).
+            self.voice.escape(&mut self.settings.voice);
             if rig.ptt_engaged || self.keyboard_ptt {
                 self.rig.ptt(false);
             }
@@ -1032,18 +1069,23 @@ impl App {
             self.calibration = None;
         }
         if self.settings.space_bar_ptt && !typing && rig.connected {
-            if space && !self.keyboard_ptt && !rig.ptt_engaged {
-                self.rig.ptt(true);
+            if space && !self.keyboard_ptt && (!rig.ptt_engaged || self.voice.keyer_busy()) {
+                // Space also stops the keyer and takes over from it.
+                self.voice.ptt(true);
                 self.keyboard_ptt = true;
             } else if !space && self.keyboard_ptt {
-                self.rig.ptt(false);
+                self.voice.ptt(false);
                 self.keyboard_ptt = false;
             }
         }
         // A key-up can be missed if the window loses focus mid-press.
         if self.keyboard_ptt && (!focused || typing) {
-            self.rig.ptt(false);
+            self.voice.ptt(false);
             self.keyboard_ptt = false;
+        }
+        if !typing && rig.connected {
+            let view = radio_view(rig);
+            self.voice.keys(ctx, &self.settings.voice, &view);
         }
         let calibrating = self.calibration.as_ref().is_some_and(|c| c.run.is_none());
         if !typing && calibrating && (left || right) {
@@ -1284,12 +1326,15 @@ impl App {
         );
         let resp = resp.on_hover_text("Click to transmit, click again to stop. Esc always stops.");
         if resp.clicked() && enabled {
-            self.rig.ptt(!rig.ptt_engaged);
+            self.voice.ptt(!rig.ptt_engaged);
             self.keyboard_ptt = false;
         }
         if rig.tx_timed_out {
             ui.label(RichText::new("TX timeout").small().color(theme::WARN))
                 .on_hover_text("The transmit timeout unkeyed the rig. Change it in Settings → Rig.");
+        }
+        if let Some(e) = &rig.ptt_error {
+            ui.label(RichText::new("TX refused").small().color(theme::TX)).on_hover_text(e.as_str());
         }
     }
 
@@ -2050,6 +2095,17 @@ impl eframe::App for App {
             }
         }
         self.audio.set_muted(on_air && self.settings.audio.mute_on_tx);
+        self.audio.set_on_air(on_air);
+        let source = if self.settings.voice.tx.enabled { TxSource::DataPort } else { TxSource::RigMic };
+        if self.tx_source != Some(source) {
+            self.rig.set_tx_source(source);
+            self.tx_source = Some(source);
+        }
+        let view = radio_view(&rig);
+        if self.launch.screenshot.is_none() {
+            self.voice.set_default_monitor(&self.settings.audio.output_device);
+            self.voice.frame(&ctx, &mut self.settings.voice, &view);
+        }
         self.take_frames(&ctx, &rig);
         self.keys(&ctx, &rig);
         self.remember_band(&rig);
@@ -2065,6 +2121,30 @@ impl eframe::App for App {
                     .stroke(Stroke::new(1.0, theme::BORDER)),
             )
             .show(ui, |ui| self.tool_bar(ui, &rig));
+        if self.settings.voice.tx.enabled {
+            egui::Panel::top("voice")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG)
+                        .inner_margin(Margin::symmetric(12, 4))
+                        .stroke(Stroke::new(1.0, theme::BORDER)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("Headset").color(theme::TEXT_DIM));
+                        self.voice.bar(ui, &mut self.settings.voice, &view);
+                        ui.separator();
+                        let st = self.audio.status();
+                        let stem = format!(
+                            "{:.1}kHz_{}",
+                            rig.freq_hz as f64 / 1000.0,
+                            rig.mode.map(|m| m.label()).unwrap_or("")
+                        );
+                        self.voice.qso_button(ui, &self.audio, &st, &stem);
+                    });
+                });
+        }
         if self.show_update_banner() {
             egui::Panel::top("update")
                 .frame(
@@ -2153,6 +2233,7 @@ impl eframe::App for App {
             &sdr_status.gains_tenths_db,
             &audio_status,
             &mut updates_view,
+            &mut self.voice,
         );
         let (check_now, install) = (updates_view.check_now, updates_view.install);
         self.recording_housekeeping(&rig, &audio_status);

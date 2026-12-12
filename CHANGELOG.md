@@ -4,6 +4,39 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- **Transmit from the laptop headset.** Seventy3 and Seventy3 Lite can send
+  the headset microphone to the radio through the DigiRig (or any USB sound
+  card on the radio's data input) while you hold Space, click PTT, or use
+  VOX. The receive audio stays in the headset. In Seventy3, PTT keys the
+  TS-480 with `TX1;` so it takes its audio from the data port; the rig's
+  own microphone (`TX0;`) is still the default. See
+  [`docs/headset.md`](docs/headset.md).
+- **Transmit audio processing**: mic gain, a 300-2700 Hz voice filter
+  (adjustable), a compressor for punch in a pileup, a limiter that never
+  lets the level to the radio pass the setting you choose, and a TX meter.
+- **VOX** with threshold, hang time and a short look-ahead, so the first
+  syllable isn't lost while the radio switches. Esc turns VOX off; the
+  transmit timeout turns it off too.
+- **Voice keyer**: record up to four messages from the headset, listen to
+  them in the headset, and send them with F1 to F4. ↻ repeats a call
+  (CQ POTA) with a listening gap, and stops when someone answers (VOX,
+  Space) or after a set number of calls.
+- **Hear yourself**: a quiet monitor of your transmitted audio in the
+  headset, if you want it.
+- **QSO rec**: one WAV file of both sides of your contacts, what you heard
+  after noise reduction and what you sent, in `Documents/Seventy3/QSOs`.
+- **Seventy3 Lite can transmit**, if you turn it on in Settings > Transmit
+  (it is off by default, and Lite never keys the radio otherwise): through
+  the RTS or DTR line of a serial port (a DigiRig keys on RTS), or a CAT
+  command for Kenwood/Elecraft, Yaesu, the FT-817 family, Hamlib rigctld
+  and flrig. With transmit on, Space is PTT instead of bypass. A transmit
+  timeout (3 minutes by default) unkeys a stuck PTT, and closing Lite
+  unkeys the radio first.
+
 ## [0.3.6] - 2026-12-10
 
 ### Fixed

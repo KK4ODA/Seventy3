@@ -23,6 +23,10 @@ pub struct SimShared {
     pub low_cut: AtomicU8,
     /// Test hook: answer `TX0;` with `?;` like firmware that lacks it.
     pub reject_tx0: AtomicBool,
+    /// Test hook: answer `TX1;` with `?;`.
+    pub reject_tx1: AtomicBool,
+    /// The last `TX` parameter received (b'0', b'1', or 0 for plain `TX;`).
+    pub tx_param: AtomicU8,
     /// Transmit power setting, watts (`PC`).
     pub power_w: AtomicU64,
     /// How far the first IF moves in each mode, Hz, indexed by the mode's
@@ -40,6 +44,8 @@ impl SimShared {
             high_cut: AtomicU8::new(7),
             low_cut: AtomicU8::new(4),
             reject_tx0: AtomicBool::new(false),
+            reject_tx1: AtomicBool::new(false),
+            tx_param: AtomicU8::new(0),
             power_w: AtomicU64::new(100),
             if_shift_hz: Mutex::new([0.0; 10]),
         }
@@ -118,7 +124,11 @@ impl SimRig {
                 _ => self.reply("?;"),
             },
             ("TX", "0") if sh.reject_tx0.load(Ordering::Relaxed) => self.reply("?;"),
-            ("TX", "" | "0" | "1") => sh.transmitting.store(true, Ordering::Relaxed),
+            ("TX", "1") if sh.reject_tx1.load(Ordering::Relaxed) => self.reply("?;"),
+            ("TX", p @ ("" | "0" | "1")) => {
+                sh.tx_param.store(p.bytes().next().unwrap_or(0), Ordering::Relaxed);
+                sh.transmitting.store(true, Ordering::Relaxed);
+            }
             ("RX", "") => sh.transmitting.store(false, Ordering::Relaxed),
             ("SH", "") => {
                 let s = format!("SH{:02};", sh.high_cut.load(Ordering::Relaxed));

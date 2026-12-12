@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use s73_audio::AudioSettings;
 
-use crate::cat::CatSettings;
+use crate::cat::{CatSettings, PttSettings};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -18,6 +18,10 @@ pub struct Settings {
     pub use_file: bool,
     pub file: String,
     pub cat: CatSettings,
+    /// Transmit: how Lite keys the radio (off unless turned on).
+    pub ptt: PttSettings,
+    /// The headset microphone, VOX and the voice keyer.
+    pub voice: s73_ui::voice::VoiceSettings,
     /// The live spectrum shows the output (else the input).
     pub spectrum_output: bool,
     pub check_updates: bool,
@@ -33,6 +37,8 @@ impl Default for Settings {
             use_file: false,
             file: String::new(),
             cat: CatSettings::default(),
+            ptt: PttSettings::default(),
+            voice: s73_ui::voice::VoiceSettings::default(),
             spectrum_output: true,
             check_updates: true,
             welcomed: false,

@@ -21,8 +21,9 @@ use s73_eval::recording::{self, AppInfo, Kind, Recording, RigSnapshot};
 use s73_eval::time::Utc;
 use s73_ui::{lab, library, os_window, profiles, theme, tune};
 
-use crate::cat::{Cat, CatSettings, band_of};
+use crate::cat::{Cat, CatSettings, PttMethod, PttSettings, band_of, cat_port};
 use crate::config::Settings;
+use s73_ui::voice::{PttFn, RadioView, Voice};
 
 #[derive(Debug, Clone, Default)]
 pub struct LaunchOptions {
@@ -38,6 +39,7 @@ enum Tab {
     #[default]
     Audio,
     Radio,
+    Transmit,
     Test,
     About,
 }
@@ -177,7 +179,12 @@ pub struct LiteApp {
     last_save: Instant,
     audio: AudioEngine,
     cat: Cat,
-    cat_built: CatSettings,
+    cat_built: (CatSettings, PttSettings),
+    /// Where `voice` sends PTT (the current `cat`, rebuilt with the settings).
+    ptt_target: Arc<Mutex<Option<PttFn>>>,
+    voice: Voice,
+    /// Space is holding PTT.
+    keyboard_ptt: bool,
     notify: Notify,
     library: library::LibraryUi,
     library_was_open: bool,
@@ -285,7 +292,24 @@ impl LiteApp {
         let ctx = cc.egui_ctx.clone();
         let notify: Notify = Arc::new(move || ctx.request_repaint());
         let audio = AudioEngine::start(engine_settings(&settings, &launch, false));
-        let cat = Cat::start(settings.cat.clone(), notify.clone());
+        let cat = Cat::start(settings.cat.clone(), settings.ptt.clone(), notify.clone());
+        let ptt_target = Arc::new(Mutex::new(Some(cat.ptt_fn())));
+        let voice = {
+            let target = Arc::clone(&ptt_target);
+            let ptt: PttFn = Arc::new(move |on| {
+                if let Ok(t) = target.lock()
+                    && let Some(f) = t.as_ref()
+                {
+                    f(on);
+                }
+            });
+            let n = notify.clone();
+            let mut v = settings.voice.clone();
+            if launch.screenshot.is_some() || !settings.ptt.enabled() {
+                v.tx.enabled = false;
+            }
+            Voice::new(&v, ptt, Arc::new(move || n()))
+        };
         let (exe, can_install) = exe_for_updates();
         if let Some(e) = &exe {
             update::clean_up_after_update(e.clone());
@@ -310,6 +334,10 @@ impl LiteApp {
                 settings_open = true;
                 tab = Tab::Radio;
             }
+            Some("transmit") => {
+                settings_open = true;
+                tab = Tab::Transmit;
+            }
             Some("about") => {
                 settings_open = true;
                 tab = Tab::About;
@@ -322,7 +350,10 @@ impl LiteApp {
         }
         LiteApp {
             saved: settings.clone(),
-            cat_built: settings.cat.clone(),
+            cat_built: (settings.cat.clone(), settings.ptt.clone()),
+            ptt_target,
+            voice,
+            keyboard_ptt: false,
             settings,
             last_save: Instant::now(),
             audio,
@@ -431,9 +462,19 @@ impl LiteApp {
 
     fn housekeeping(&mut self, ctx: &egui::Context, status: &AudioStatus) {
         // Settings changes.
-        if self.settings.cat != self.cat_built {
-            self.cat = Cat::start(self.settings.cat.clone(), self.notify.clone());
-            self.cat_built = self.settings.cat.clone();
+        let wanted = (self.settings.cat.clone(), self.settings.ptt.clone());
+        if wanted != self.cat_built {
+            // Dropping the old connection unkeys the radio first.
+            self.keyboard_ptt = false;
+            self.cat = Cat::start(wanted.0.clone(), wanted.1.clone(), self.notify.clone());
+            if let Ok(mut t) = self.ptt_target.lock() {
+                *t = Some(self.cat.ptt_fn());
+            }
+            self.cat_built = wanted;
+        }
+        // Headset transmit needs transmit to be on.
+        if !self.settings.ptt.enabled() {
+            self.settings.voice.tx.enabled = false;
         }
         if self.settings != self.saved {
             self.audio.set_settings(&engine_settings(&self.settings, &self.launch, self.data_mode()));
@@ -503,9 +544,13 @@ impl LiteApp {
                 self.play_file();
             }
         }
-        // Bypass: the button latches; Space held is momentary.
-        let space = !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_down(Key::Space));
-        self.audio.set_bypass(self.bypass_latched || space);
+        // Bypass: the button latches; Space held is momentary, unless
+        // transmit is on, when Space is PTT.
+        let typing = ctx.egui_wants_keyboard_input();
+        let space = !typing && ctx.input(|i| i.key_down(Key::Space));
+        let transmit = self.settings.ptt.enabled();
+        self.audio.set_bypass(self.bypass_latched || (space && !transmit));
+        self.transmit_housekeeping(ctx, space, typing);
         // The live spectrum.
         let tap = Some(if self.settings.spectrum_output { MonitorTap::Output } else { MonitorTap::Input });
         if tap != self.monitor_tap {
@@ -595,6 +640,202 @@ impl LiteApp {
 
     // ---- drawing ---------------------------------------------------------------
 
+    fn radio_view(&self) -> RadioView {
+        let i = self.cat.info();
+        RadioView { connected: i.ptt_ready, keyed: i.keyed, busy: false, timed_out: i.tx_timed_out }
+    }
+
+    /// PTT from Space, Esc, F1 to F4, VOX and the keyer; muting while
+    /// transmitting.
+    fn transmit_housekeeping(&mut self, ctx: &egui::Context, space: bool, typing: bool) {
+        let info = self.cat.info();
+        let view = self.radio_view();
+        let focused = ctx.input(|i| i.focused);
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.voice.escape(&mut self.settings.voice);
+            self.cat.ptt(false);
+            self.keyboard_ptt = false;
+        }
+        if self.settings.ptt.enabled() {
+            if space && !self.keyboard_ptt && (!info.keyed || self.voice.keyer_busy()) && info.ptt_ready {
+                self.voice.ptt(true);
+                self.keyboard_ptt = true;
+            } else if !space && self.keyboard_ptt {
+                self.voice.ptt(false);
+                self.keyboard_ptt = false;
+            }
+            if self.keyboard_ptt && (!focused || typing) {
+                self.voice.ptt(false);
+                self.keyboard_ptt = false;
+            }
+            if !typing {
+                self.voice.keys(ctx, &self.settings.voice, &view);
+            }
+        }
+        if self.launch.screenshot.is_none() {
+            self.voice.set_default_monitor(&self.settings.audio.output_device);
+            self.voice.frame(ctx, &mut self.settings.voice, &view);
+        }
+        self.audio.set_muted(info.keyed && self.settings.audio.mute_on_tx);
+        self.audio.set_on_air(info.keyed);
+    }
+
+    /// The transmit row: PTT, VOX, the keyer, the TX meter and QSO rec.
+    fn transmit_bar(&mut self, ui: &mut Ui, status: &AudioStatus) {
+        let info = self.cat.info();
+        let view = self.radio_view();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let on_air = info.keyed;
+            let (text, fill) = if on_air {
+                let secs = info.keyed_since.map_or(0, |t| t.elapsed().as_secs());
+                (format!("ON AIR {}:{:02}", secs / 60, secs % 60), theme::TX)
+            } else {
+                ("PTT".to_string(), theme::RAISED)
+            };
+            let b = egui::Button::new(RichText::new(text).strong().color(if on_air {
+                Color32::WHITE
+            } else {
+                theme::TEXT
+            }))
+            .fill(fill)
+            .min_size(vec2(110.0, 28.0));
+            if ui
+                .add_enabled(info.ptt_ready, b)
+                .on_hover_text("Click to transmit, click again to stop. Or hold Space. Esc always stops.")
+                .on_disabled_hover_text(info.ptt_error.clone().unwrap_or_else(|| "Connecting to the radio…".into()))
+                .clicked()
+            {
+                self.voice.ptt(!on_air);
+                self.keyboard_ptt = false;
+            }
+            if info.tx_timed_out {
+                ui.label(RichText::new("TX timeout").small().color(theme::WARN))
+                    .on_hover_text("The transmit timeout unkeyed the radio (Settings > Transmit)");
+            }
+            if let Some(e) = &info.ptt_error {
+                ui.label(RichText::new("PTT problem").small().color(theme::TX)).on_hover_text(e.as_str());
+            }
+            ui.separator();
+            if self.settings.voice.tx.enabled {
+                self.voice.bar(ui, &mut self.settings.voice, &view);
+            } else {
+                ui.label(
+                    RichText::new("The radio's own microphone (headset: Settings > Transmit)")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            }
+            ui.separator();
+            let stem =
+                format!("{:.1}kHz_{}", info.freq_hz.unwrap_or(0) as f64 / 1000.0, info.mode.as_deref().unwrap_or(""));
+            self.voice.qso_button(ui, &self.audio, status, &stem);
+        });
+    }
+
+    fn transmit_tab(&mut self, ui: &mut Ui) {
+        ui.label(
+            "Lite can key the radio, so you can talk through the computer's headset (or the radio's own microphone).",
+        );
+        ui.label(
+            RichText::new("Off unless you turn it on here. Esc always unkeys; the timeout unkeys a stuck PTT.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        ui.add_space(6.0);
+        let p = &mut self.settings.ptt;
+        egui::Grid::new("lite_ptt").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Key the radio with");
+            egui::ComboBox::from_id_salt("ptt_method").selected_text(p.method.label()).width(260.0).show_ui(ui, |ui| {
+                for m in PttMethod::ALL {
+                    ui.selectable_value(&mut p.method, m, m.label());
+                }
+            });
+            ui.end_row();
+            if matches!(p.method, PttMethod::Rts | PttMethod::Dtr) {
+                ui.label("PTT port");
+                let cat = cat_port(&self.settings.cat).map(str::to_owned);
+                let auto = match &cat {
+                    Some(c) => format!("Same as the radio connection ({c})"),
+                    None => "Choose a port".into(),
+                };
+                let shown = if p.port.is_empty() { auto.clone() } else { p.port.clone() };
+                let ports: Vec<String> = serialport::available_ports()
+                    .map(|v| v.into_iter().map(|x| x.port_name).collect())
+                    .unwrap_or_default();
+                egui::ComboBox::from_id_salt("ptt_port").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                    if cat.is_some() {
+                        ui.selectable_value(&mut p.port, String::new(), auto);
+                    }
+                    for n in ports {
+                        ui.selectable_value(&mut p.port, n.clone(), n);
+                    }
+                });
+                ui.end_row();
+            }
+            if p.method == PttMethod::Cat && matches!(self.settings.cat, CatSettings::Kenwood { .. }) {
+                ui.label("Kenwood");
+                ui.checkbox(
+                    &mut p.kenwood_data,
+                    "TX1; audio from the data port (TS-480, TS-590, TS-2000); off: TX; (Elecraft)",
+                );
+                ui.end_row();
+            }
+            if p.method != PttMethod::Off {
+                ui.label("Timeout");
+                ui.add(egui::DragValue::new(&mut p.timeout_s).range(0..=900).suffix(" s (0: never)"));
+                ui.end_row();
+            }
+        });
+        let hint = match (p.method, &self.settings.cat) {
+            (PttMethod::Off, _) => "",
+            (PttMethod::Rts, _) => {
+                "A DigiRig keys the radio on RTS of its serial port: choose that port (the one CAT uses, if CAT goes through the DigiRig)."
+            }
+            (PttMethod::Dtr, _) => "Some interfaces key the radio on DTR instead of RTS.",
+            (PttMethod::Cat, CatSettings::None) => "CAT PTT needs a radio connection (Settings > Radio).",
+            (PttMethod::Cat, CatSettings::Yaesu { .. }) => {
+                "Yaesu: TX1; and TX0;. Set the radio's SSB audio source to the rear/USB input in its menu (on the FT-991A, SSB MOD SOURCE: REAR)."
+            }
+            (PttMethod::Cat, CatSettings::YaesuFt817 { .. }) => {
+                "FT-817/818/857/897: CAT PTT. These radios take data-jack audio only in DIG or PKT mode; for SSB voice use the radio's microphone."
+            }
+            (PttMethod::Cat, _) => "",
+        };
+        if !hint.is_empty() {
+            ui.label(RichText::new(hint).small().color(theme::TEXT_DIM));
+        }
+        if matches!(self.settings.cat, CatSettings::Yaesu { rts_cts: true, .. }) && p.method == PttMethod::Rts {
+            ui.label(
+                RichText::new(
+                    "The RTS/CTS handshake (Settings > Radio) uses RTS too: choose CAT PTT, or turn the handshake off.",
+                )
+                .color(theme::WARN),
+            );
+        }
+        let info = self.cat.info();
+        if p.method != PttMethod::Off {
+            if info.ptt_ready {
+                ui.label(RichText::new("Ready to transmit").color(theme::OK));
+            } else if let Some(e) = info.ptt_error.clone().or(info.error.clone()) {
+                ui.label(RichText::new(e).color(theme::WARN));
+            }
+        }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.label(RichText::new("Headset").strong());
+        let enabled = self.settings.ptt.enabled();
+        ui.add_enabled_ui(enabled, |ui| {
+            self.voice.settings_ui(
+                ui,
+                &mut self.settings.voice,
+                self.devices.as_ref(),
+                "While transmitting, the headset microphone plays out through the radio's sound card (the DigiRig's \
+                 output). Set the radio's data/USB input level and the level here so the ALC barely moves.",
+            );
+        });
+    }
+
     fn top_bar(&mut self, ui: &mut Ui, status: &AudioStatus) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("SEVENTY3").strong().color(theme::ACCENT).size(16.0));
@@ -608,9 +849,13 @@ impl LiteApp {
                 } else {
                     "CAT …".into()
                 };
-                ui.label(RichText::new(cat).monospace().color(theme::TEXT_DIM)).on_hover_text(
-                    info.error.unwrap_or_else(|| "Read-only: Lite never changes or keys the radio".into()),
-                );
+                let note = if self.settings.ptt.enabled() {
+                    "Lite reads the frequency and mode, and keys the radio for transmit"
+                } else {
+                    "Read-only: Lite never changes or keys the radio"
+                };
+                ui.label(RichText::new(cat).monospace().color(theme::TEXT_DIM))
+                    .on_hover_text(info.error.unwrap_or_else(|| note.into()));
                 if status.running {
                     let rate =
                         status.input_format.map(|(r, _)| format!("{:.1}k", r as f32 / 1000.0)).unwrap_or_default();
@@ -860,8 +1105,9 @@ impl LiteApp {
     }
 
     fn bypass_column(&mut self, ui: &mut Ui) {
-        let active =
-            self.bypass_latched || ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+        let space_bypass = !self.settings.ptt.enabled();
+        let active = self.bypass_latched
+            || space_bypass && ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
         let size = vec2(ui.available_width().min(150.0), 96.0);
         let (fill, text) = if active { (theme::ACCENT, theme::BG) } else { (theme::RAISED, theme::TEXT) };
         let b = egui::Button::new(
@@ -869,10 +1115,17 @@ impl LiteApp {
         )
         .fill(fill)
         .min_size(size);
-        if ui.add(b).on_hover_text("Hear the radio without any processing. Click to latch, or hold Space.").clicked() {
+        let hover = if space_bypass {
+            "Hear the radio without any processing. Click to latch, or hold Space."
+        } else {
+            "Hear the radio without any processing. Click to latch (Space is PTT while transmit is on)."
+        };
+        if ui.add(b).on_hover_text(hover).clicked() {
             self.bypass_latched = !self.bypass_latched;
         }
-        ui.label(RichText::new("hold Space").small().color(theme::TEXT_DIM));
+        if space_bypass {
+            ui.label(RichText::new("hold Space").small().color(theme::TEXT_DIM));
+        }
     }
 
     fn spectrum_strip(&mut self, ui: &mut Ui) {
@@ -987,9 +1240,13 @@ impl LiteApp {
         let mut start_test = false;
         os_window(ctx, "lite_settings", "Seventy3 Lite settings", [560.0, 560.0], &mut open, |ui| {
             ui.horizontal(|ui| {
-                for (t, name) in
-                    [(Tab::Audio, "Audio"), (Tab::Radio, "Radio (CAT)"), (Tab::Test, "Test"), (Tab::About, "About")]
-                {
+                for (t, name) in [
+                    (Tab::Audio, "Audio"),
+                    (Tab::Radio, "Radio (CAT)"),
+                    (Tab::Transmit, "Transmit"),
+                    (Tab::Test, "Test"),
+                    (Tab::About, "About"),
+                ] {
                     ui.selectable_value(&mut self.tab, t, name);
                 }
             });
@@ -997,6 +1254,7 @@ impl LiteApp {
             egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
                 Tab::Audio => self.audio_tab(ui),
                 Tab::Radio => self.radio_tab(ui),
+                Tab::Transmit => self.transmit_tab(ui),
                 Tab::Test => {
                     ui.label("The loopback test plays a short signal to the output and listens for it at the input.");
                     ui.label(
@@ -1076,7 +1334,7 @@ impl LiteApp {
     }
 
     fn radio_tab(&mut self, ui: &mut Ui) {
-        ui.label("Optional: Lite reads the frequency and mode (never changes them, never transmits).");
+        ui.label("Optional: Lite reads the frequency and mode (it never changes them). Transmit is in its own tab.");
         ui.label(
             RichText::new("Used for recording details and choosing a profile by band and mode.")
                 .small()
@@ -1275,6 +1533,16 @@ impl eframe::App for LiteApp {
                 self.top_bar(ui, &status);
                 self.update_banner(ui);
             });
+        if self.settings.ptt.enabled() {
+            egui::Panel::bottom("lite_tx")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .stroke(Stroke::new(1.0, theme::BORDER)),
+                )
+                .show(ui, |ui| self.transmit_bar(ui, &status));
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| {

@@ -23,6 +23,7 @@ Usage: seventy3-lite [options]
   --profiles             Open the NR profiles at start
   --settings             Open the settings at start
   --radio                Open the settings at Radio (CAT)
+  --transmit             Open the settings at Transmit
   --about                Open the settings at About (version and updates)
   --opengl               Use the OpenGL renderer instead of Direct3D/Vulkan/Metal
   --help                 Show this help
@@ -43,6 +44,7 @@ fn main() -> eframe::Result {
             "--profiles" => launch.open = Some("profiles".into()),
             "--settings" => launch.open = Some("settings".into()),
             "--radio" => launch.open = Some("radio".into()),
+            "--transmit" => launch.open = Some("transmit".into()),
             "--about" => launch.open = Some("about".into()),
             "--opengl" => opengl = true,
             "--updated" => launch.just_updated = true,

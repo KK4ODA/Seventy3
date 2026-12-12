@@ -1,6 +1,9 @@
-//! Optional, read-only CAT: the radio's frequency and mode, for recording
-//! metadata and choosing a profile by band and mode. Seventy3 Lite never
-//! sends anything that changes the radio, and never keys it.
+//! Optional CAT: the radio's frequency and mode, for recording metadata and
+//! choosing a profile by band and mode. Lite never changes the radio's
+//! settings. It keys the radio only when transmit is turned on (`PttSettings`,
+//! off by default): through CAT, or the RTS or DTR line of a serial port (a
+//! DigiRig keys on RTS). The same thread does both, because CAT and PTT often
+//! share one serial port.
 //!
 //! - Kenwood (TS-480, TS-590, TS-2000...) and Elecraft (K3, KX2, KX3) over
 //!   a serial port: `FA;` and `MD;`.
@@ -69,6 +72,80 @@ impl CatSettings {
     }
 }
 
+/// How Lite keys the radio, if it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PttMethod {
+    /// Lite never transmits (the default).
+    #[default]
+    Off,
+    /// A CAT command over the radio connection above.
+    Cat,
+    /// The serial port's RTS line (a DigiRig, most interfaces).
+    Rts,
+    /// The serial port's DTR line.
+    Dtr,
+}
+
+impl PttMethod {
+    pub const ALL: [PttMethod; 4] = [PttMethod::Off, PttMethod::Rts, PttMethod::Dtr, PttMethod::Cat];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PttMethod::Off => "Off: Lite never transmits",
+            PttMethod::Cat => "CAT command",
+            PttMethod::Rts => "RTS line (DigiRig)",
+            PttMethod::Dtr => "DTR line",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PttSettings {
+    pub method: PttMethod,
+    /// The serial port for RTS or DTR. Empty: the radio connection's port.
+    pub port: String,
+    /// Kenwood CAT: key with `TX1;` (audio from the data port, as on the
+    /// TS-480, TS-590 and TS-2000) rather than `TX;` (Elecraft).
+    pub kenwood_data: bool,
+    /// Unkey after this many seconds of transmitting (0: never).
+    pub timeout_s: u32,
+}
+
+impl Default for PttSettings {
+    fn default() -> Self {
+        PttSettings { method: PttMethod::Off, port: String::new(), kenwood_data: true, timeout_s: 180 }
+    }
+}
+
+impl PttSettings {
+    pub fn enabled(&self) -> bool {
+        self.method != PttMethod::Off
+    }
+}
+
+/// The serial port a CAT connection uses, if it uses one.
+pub fn cat_port(s: &CatSettings) -> Option<&str> {
+    match s {
+        CatSettings::Kenwood { port, .. } | CatSettings::Yaesu { port, .. } | CatSettings::YaesuFt817 { port, .. } => {
+            Some(port.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// Where RTS/DTR PTT goes: None when it uses the CAT connection's own port.
+fn separate_ptt_port<'a>(cat: &'a CatSettings, ptt: &'a PttSettings) -> Option<&'a str> {
+    if !matches!(ptt.method, PttMethod::Rts | PttMethod::Dtr) {
+        return None;
+    }
+    match cat_port(cat) {
+        Some(p) if ptt.port.is_empty() || ptt.port == p => None,
+        _ => Some(ptt.port.as_str()),
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RigInfo {
     pub connected: bool,
@@ -76,10 +153,20 @@ pub struct RigInfo {
     /// "USB", "LSB", "CW"...
     pub mode: Option<String>,
     pub error: Option<String>,
+    /// Lite can key the radio now (transmit on and its port open).
+    pub ptt_ready: bool,
+    /// Lite has the radio keyed.
+    pub keyed: bool,
+    pub keyed_since: Option<Instant>,
+    /// The transmit timeout unkeyed the radio; cleared by the next PTT.
+    pub tx_timed_out: bool,
+    /// Why the last PTT failed.
+    pub ptt_error: Option<String>,
 }
 
 pub struct Cat {
     info: Arc<Mutex<RigInfo>>,
+    ptt_tx: std::sync::mpsc::Sender<bool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -188,6 +275,26 @@ pub fn xmlrpc_value(xml: &str) -> Option<String> {
 
 trait Source {
     fn read(&mut self) -> Result<(u64, Option<String>), String>;
+
+    /// Keys or unkeys with a CAT command.
+    fn ptt(&mut self, _on: bool) -> Result<(), String> {
+        Err("this radio connection can't key the radio; use RTS or DTR".into())
+    }
+
+    /// The serial port, for RTS or DTR PTT on the CAT port.
+    fn serial(&mut self) -> Option<&mut dyn SerialPort> {
+        None
+    }
+}
+
+/// Raises or lowers the PTT line.
+fn set_line(port: &mut dyn SerialPort, method: PttMethod, on: bool) -> Result<(), String> {
+    let r = match method {
+        PttMethod::Rts => port.write_request_to_send(on),
+        PttMethod::Dtr => port.write_data_terminal_ready(on),
+        _ => return Ok(()),
+    };
+    r.map_err(|e| format!("couldn't set the PTT line: {e}"))
 }
 
 /// Opens a radio's serial port for reading. Lite never keys the radio, and
@@ -222,6 +329,8 @@ fn open_serial(port: &str, baud: u32, stop: StopBits, rts_cts: bool) -> Result<B
 /// answers.
 struct TextCat {
     port: Box<dyn SerialPort>,
+    /// PTT commands: (key, unkey).
+    ptt_cmds: (&'static str, &'static str),
     /// `MD;` (Kenwood) or `MD0;` (Yaesu, main receiver).
     mode_cmd: &'static str,
     /// Where the mode character is in the answer (`MD2`, `MD02`).
@@ -269,6 +378,17 @@ impl TextCat {
 }
 
 impl Source for TextCat {
+    fn ptt(&mut self, on: bool) -> Result<(), String> {
+        let cmd = if on { self.ptt_cmds.0 } else { self.ptt_cmds.1 };
+        self.port.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = self.port.flush();
+        Ok(())
+    }
+
+    fn serial(&mut self) -> Option<&mut dyn SerialPort> {
+        Some(self.port.as_mut())
+    }
+
     fn read(&mut self) -> Result<(u64, Option<String>), String> {
         let fa = self.ask("FA;", "FA")?;
         let hz = parse_fa(&fa).ok_or_else(|| format!("unexpected answer to FA;: {fa}"))?;
@@ -289,6 +409,20 @@ struct Ft817 {
 }
 
 impl Source for Ft817 {
+    fn ptt(&mut self, on: bool) -> Result<(), String> {
+        // PTT on (08) and off (88); the radio answers one status byte.
+        let op = if on { 0x08 } else { 0x88 };
+        self.port.write_all(&[0, 0, 0, 0, op]).map_err(|e| e.to_string())?;
+        let _ = self.port.flush();
+        let mut b = [0u8; 1];
+        let _ = self.port.read(&mut b);
+        Ok(())
+    }
+
+    fn serial(&mut self) -> Option<&mut dyn SerialPort> {
+        Some(self.port.as_mut())
+    }
+
     fn read(&mut self) -> Result<(u64, Option<String>), String> {
         let _ = self.port.clear(ClearBuffer::Input);
         // Read frequency and mode status.
@@ -330,6 +464,12 @@ impl Rigctld {
 }
 
 impl Source for Rigctld {
+    fn ptt(&mut self, on: bool) -> Result<(), String> {
+        self.reader.get_mut().write_all(if on { b"T 1\n" } else { b"T 0\n" }).map_err(|e| e.to_string())?;
+        let r = self.line()?;
+        if r.starts_with("RPRT 0") { Ok(()) } else { Err(format!("rigctld refused PTT ({r})")) }
+    }
+
     fn read(&mut self) -> Result<(u64, Option<String>), String> {
         self.reader.get_mut().write_all(b"f\n").map_err(|e| e.to_string())?;
         let f = self.line()?;
@@ -348,7 +488,11 @@ struct Flrig {
 
 impl Flrig {
     fn call(&self, method: &str) -> Result<String, String> {
-        let body = format!("<?xml version=\"1.0\"?><methodCall><methodName>{method}</methodName></methodCall>");
+        self.call_with(method, "")
+    }
+
+    fn call_with(&self, method: &str, params: &str) -> Result<String, String> {
+        let body = format!("<?xml version=\"1.0\"?><methodCall><methodName>{method}</methodName>{params}</methodCall>");
         let mut r = self
             .agent
             .post(&self.url)
@@ -361,6 +505,11 @@ impl Flrig {
 }
 
 impl Source for Flrig {
+    fn ptt(&mut self, on: bool) -> Result<(), String> {
+        let p = format!("<params><param><value><i4>{}</i4></value></param></params>", u8::from(on));
+        self.call_with("rig.set_ptt", &p).map(|_| ())
+    }
+
     fn read(&mut self) -> Result<(u64, Option<String>), String> {
         let f = self.call("rig.get_vfo")?;
         let hz = f.parse::<f64>().map_err(|_| format!("flrig: {f}"))? as u64;
@@ -369,11 +518,12 @@ impl Source for Flrig {
     }
 }
 
-fn open(s: &CatSettings) -> Result<Box<dyn Source>, String> {
+fn open(s: &CatSettings, ptt: &PttSettings) -> Result<Box<dyn Source>, String> {
     match s {
         CatSettings::None => Err("no CAT".into()),
         CatSettings::Kenwood { port, baud } => Ok(Box::new(TextCat {
             port: open_serial(port, *baud, StopBits::One, false)?,
+            ptt_cmds: if ptt.kenwood_data { ("TX1;", "RX;") } else { ("TX;", "RX;") },
             mode_cmd: "MD;",
             mode_at: 2,
             mode_of: kenwood_mode,
@@ -383,6 +533,7 @@ fn open(s: &CatSettings) -> Result<Box<dyn Source>, String> {
         // radios set for 1 accept too.
         CatSettings::Yaesu { port, baud, rts_cts } => Ok(Box::new(TextCat {
             port: open_serial(port, *baud, StopBits::Two, *rts_cts)?,
+            ptt_cmds: ("TX1;", "TX0;"),
             mode_cmd: "MD0;",
             mode_at: 3,
             mode_of: yaesu_mode,
@@ -419,62 +570,230 @@ fn open(s: &CatSettings) -> Result<Box<dyn Source>, String> {
 
 impl Cat {
     /// Starts polling once a second; reconnects every 3 s after a failure.
-    pub fn start(settings: CatSettings, notify: Notify) -> Cat {
+    /// With transmit on, also keys the radio on request (`ptt`), unkeys it
+    /// after the timeout, and always unkeys it before letting go of the port.
+    pub fn start(settings: CatSettings, ptt: PttSettings, notify: Notify) -> Cat {
         let info = Arc::new(Mutex::new(RigInfo::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        if settings == CatSettings::None {
-            return Cat { info, stop, thread: None };
+        let (ptt_tx, ptt_rx) = std::sync::mpsc::channel::<bool>();
+        if settings == CatSettings::None && !matches!(ptt.method, PttMethod::Rts | PttMethod::Dtr) {
+            return Cat { info, ptt_tx, stop, thread: None };
         }
         let (i, st) = (Arc::clone(&info), Arc::clone(&stop));
         let thread = std::thread::Builder::new()
             .name("cat".into())
-            .spawn(move || {
-                let wait = |d: Duration| {
-                    let end = std::time::Instant::now() + d;
-                    while std::time::Instant::now() < end && !st.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                };
-                while !st.load(Ordering::Relaxed) {
-                    let mut src = match open(&settings) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            *i.lock().unwrap_or_else(|p| p.into_inner()) =
-                                RigInfo { error: Some(e), ..RigInfo::default() };
-                            notify();
-                            wait(Duration::from_secs(3));
-                            continue;
-                        }
-                    };
-                    while !st.load(Ordering::Relaxed) {
-                        match src.read() {
-                            Ok((hz, mode)) => {
-                                let new = RigInfo { connected: true, freq_hz: Some(hz), mode, error: None };
-                                let mut g = i.lock().unwrap_or_else(|p| p.into_inner());
-                                if *g != new {
-                                    *g = new;
-                                    drop(g);
-                                    notify();
-                                }
-                            }
-                            Err(e) => {
-                                *i.lock().unwrap_or_else(|p| p.into_inner()) =
-                                    RigInfo { error: Some(e), ..RigInfo::default() };
-                                notify();
-                                break;
-                            }
-                        }
-                        wait(Duration::from_secs(1));
-                    }
-                    wait(Duration::from_secs(3));
-                }
-            })
+            .spawn(move || Worker { settings, ptt, info: i, stop: st, notify, ptt_rx }.run())
             .ok();
-        Cat { info, stop, thread }
+        Cat { info, ptt_tx, stop, thread }
+    }
+
+    /// Keys (true) or unkeys the radio. Ignored unless transmit is on.
+    pub fn ptt(&self, on: bool) {
+        let _ = self.ptt_tx.send(on);
+    }
+
+    /// A PTT function for other threads (VOX).
+    pub fn ptt_fn(&self) -> Arc<dyn Fn(bool) + Send + Sync> {
+        let tx = Mutex::new(self.ptt_tx.clone());
+        Arc::new(move |on| {
+            if let Ok(t) = tx.lock() {
+                let _ = t.send(on);
+            }
+        })
     }
 
     pub fn info(&self) -> RigInfo {
         self.info.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+/// A serial port held only for its PTT line.
+struct LinePort {
+    port: Box<dyn SerialPort>,
+}
+
+struct Worker {
+    settings: CatSettings,
+    ptt: PttSettings,
+    info: Arc<Mutex<RigInfo>>,
+    stop: Arc<AtomicBool>,
+    notify: Notify,
+    ptt_rx: std::sync::mpsc::Receiver<bool>,
+}
+
+impl Worker {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn update(&self, f: impl FnOnce(&mut RigInfo)) {
+        let mut g = self.info.lock().unwrap_or_else(|p| p.into_inner());
+        let before = g.clone();
+        f(&mut g);
+        let changed = *g != before;
+        drop(g);
+        if changed {
+            (self.notify)();
+        }
+    }
+
+    fn keyed(&self) -> bool {
+        self.info.lock().map(|g| g.keyed).unwrap_or(false)
+    }
+
+    /// Keys or unkeys through whatever the settings say.
+    fn key(&self, src: &mut Option<Box<dyn Source>>, line: &mut Option<LinePort>, on: bool) -> Result<(), String> {
+        match self.ptt.method {
+            PttMethod::Off => Err("transmit is off in Settings > Transmit".into()),
+            PttMethod::Cat => match src.as_mut() {
+                Some(s) => s.ptt(on),
+                None => Err("the radio connection isn't open".into()),
+            },
+            m @ (PttMethod::Rts | PttMethod::Dtr) => {
+                if let Some(l) = line.as_mut() {
+                    set_line(l.port.as_mut(), m, on)
+                } else if let Some(p) = src.as_mut().and_then(|s| s.serial()) {
+                    set_line(p, m, on)
+                } else {
+                    Err("the PTT port isn't open".into())
+                }
+            }
+        }
+    }
+
+    /// Unkeys (best effort) and records it.
+    fn unkey(&self, src: &mut Option<Box<dyn Source>>, line: &mut Option<LinePort>) {
+        if self.keyed() {
+            if let Err(e) = self.key(src, line, false) {
+                log::warn!("PTT: couldn't unkey: {e}");
+            }
+            log::info!("PTT off");
+        }
+        self.update(|g| {
+            g.keyed = false;
+            g.keyed_since = None;
+        });
+    }
+
+    /// Handles PTT requests and the timeout. Returns at once.
+    fn service_ptt(&self, src: &mut Option<Box<dyn Source>>, line: &mut Option<LinePort>, ready: bool) {
+        let mut want = None;
+        while let Ok(on) = self.ptt_rx.try_recv() {
+            want = Some(on);
+        }
+        if let Some(on) = want {
+            if on && !ready {
+                self.update(|g| g.ptt_error = Some("The radio isn't connected".into()));
+            } else if on != self.keyed() {
+                if on {
+                    match self.key(src, line, true) {
+                        Ok(()) => {
+                            log::info!("PTT on");
+                            self.update(|g| {
+                                g.keyed = true;
+                                g.keyed_since = Some(Instant::now());
+                                g.tx_timed_out = false;
+                                g.ptt_error = None;
+                            });
+                        }
+                        Err(e) => self.update(|g| g.ptt_error = Some(e)),
+                    }
+                } else {
+                    self.unkey(src, line);
+                }
+            }
+        }
+        let since = self.info.lock().ok().and_then(|g| g.keyed_since);
+        if self.ptt.timeout_s > 0
+            && let Some(t) = since
+            && t.elapsed() >= Duration::from_secs(u64::from(self.ptt.timeout_s))
+        {
+            log::warn!("Transmit timeout after {} s; unkeying", self.ptt.timeout_s);
+            self.unkey(src, line);
+            self.update(|g| g.tx_timed_out = true);
+        }
+    }
+
+    /// Waits `d`, handling PTT every 10 ms.
+    fn wait(&self, d: Duration, src: &mut Option<Box<dyn Source>>, line: &mut Option<LinePort>, ready: bool) {
+        let end = Instant::now() + d;
+        while Instant::now() < end && !self.stopped() {
+            self.service_ptt(src, line, ready);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn run(self) {
+        while !self.stopped() {
+            let mut line = None;
+            if let Some(p) = separate_ptt_port(&self.settings, &self.ptt) {
+                if p.is_empty() {
+                    self.update(|g| g.ptt_error = Some("Choose the PTT port in Settings > Transmit".into()));
+                } else {
+                    match open_serial(p, 9600, StopBits::One, false) {
+                        Ok(port) => line = Some(LinePort { port }),
+                        Err(e) => self.update(|g| g.ptt_error = Some(e)),
+                    }
+                }
+            }
+            let mut src = None;
+            if self.settings != CatSettings::None {
+                match open(&self.settings, &self.ptt) {
+                    Ok(s) => src = Some(s),
+                    Err(e) => {
+                        self.update(|g| {
+                            *g = RigInfo { error: Some(e), ptt_error: g.ptt_error.clone(), ..RigInfo::default() }
+                        });
+                        let ready = line.is_some();
+                        self.update(|g| g.ptt_ready = ready && self.ptt.enabled());
+                        self.wait(Duration::from_secs(3), &mut src, &mut line, ready);
+                        self.unkey(&mut src, &mut line);
+                        continue;
+                    }
+                }
+            }
+            let ready = self.ptt.enabled() && (line.is_some() || src.is_some());
+            self.update(|g| {
+                g.ptt_ready = ready;
+                if ready && g.ptt_error.as_deref() == Some("The radio isn't connected") {
+                    g.ptt_error = None;
+                }
+            });
+            while !self.stopped() {
+                // No polling while transmitting: PTT must answer at once,
+                // and the frequency doesn't change.
+                if self.keyed() {
+                    self.wait(Duration::from_millis(100), &mut src, &mut line, ready);
+                    continue;
+                }
+                if let Some(s) = src.as_mut() {
+                    match s.read() {
+                        Ok((hz, mode)) => self.update(|g| {
+                            g.connected = true;
+                            g.freq_hz = Some(hz);
+                            g.mode = mode;
+                            g.error = None;
+                        }),
+                        Err(e) => {
+                            self.update(|g| {
+                                g.connected = false;
+                                g.freq_hz = None;
+                                g.mode = None;
+                                g.error = Some(e);
+                            });
+                            break;
+                        }
+                    }
+                }
+                self.wait(Duration::from_secs(1), &mut src, &mut line, ready);
+            }
+            self.unkey(&mut src, &mut line);
+            self.update(|g| g.ptt_ready = false);
+            if !self.stopped() {
+                self.wait(Duration::from_secs(3), &mut src, &mut line, false);
+            }
+        }
+        self.unkey(&mut None, &mut None);
     }
 }
 
@@ -605,7 +924,7 @@ mod tests {
             b"MD" => b"MD2;".to_vec(),
             _ => b"?;".to_vec(),
         });
-        let cat = Cat::start(CatSettings::Kenwood { port, baud: 9600 }, Arc::new(|| {}));
+        let cat = Cat::start(CatSettings::Kenwood { port, baud: 9600 }, PttSettings::default(), Arc::new(|| {}));
         let i = settle(&cat);
         assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(14_250_000), Some("USB")), "{i:?}");
     }
@@ -619,7 +938,11 @@ mod tests {
             b"MD0" => b"FA014074000;MD0C;".to_vec(),
             _ => b"?;".to_vec(),
         });
-        let cat = Cat::start(CatSettings::Yaesu { port, baud: 38_400, rts_cts: false }, Arc::new(|| {}));
+        let cat = Cat::start(
+            CatSettings::Yaesu { port, baud: 38_400, rts_cts: false },
+            PttSettings::default(),
+            Arc::new(|| {}),
+        );
         let i = settle(&cat);
         assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(14_074_000), Some("DATA")), "{i:?}");
     }
@@ -628,7 +951,11 @@ mod tests {
     #[test]
     fn says_why_when_a_yaesu_refuses() {
         let (port, _keep) = fake_radio(text_command, |_| b"?;".to_vec());
-        let cat = Cat::start(CatSettings::Yaesu { port, baud: 4800, rts_cts: false }, Arc::new(|| {}));
+        let cat = Cat::start(
+            CatSettings::Yaesu { port, baud: 4800, rts_cts: false },
+            PttSettings::default(),
+            Arc::new(|| {}),
+        );
         let i = settle(&cat);
         let e = i.error.unwrap_or_default();
         assert!(e.contains("doesn't understand FA;") && e.contains("CAT RTS"), "{e}");
@@ -640,9 +967,151 @@ mod tests {
         let (port, _keep) = fake_radio(five_bytes, |cmd| {
             if cmd == [0, 0, 0, 0, 0x03] { vec![0x00, 0x70, 0x74, 0x00, 0x01] } else { Vec::new() }
         });
-        let cat = Cat::start(CatSettings::YaesuFt817 { port, baud: 4800 }, Arc::new(|| {}));
+        let cat = Cat::start(CatSettings::YaesuFt817 { port, baud: 4800 }, PttSettings::default(), Arc::new(|| {}));
         let i = settle(&cat);
         assert_eq!((i.freq_hz, i.mode.as_deref()), (Some(7_074_000), Some("USB")), "{i:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keys_a_kenwood_from_the_data_port_and_times_out() {
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let h = Arc::clone(&heard);
+        let (port, _keep) = fake_radio(text_command, move |cmd| {
+            h.lock().unwrap().push(String::from_utf8_lossy(cmd).into_owned());
+            match cmd {
+                b"FA" => b"FA00014250000;".to_vec(),
+                b"MD" => b"MD2;".to_vec(),
+                _ => Vec::new(),
+            }
+        });
+        let ptt = PttSettings { method: PttMethod::Cat, timeout_s: 1, ..PttSettings::default() };
+        let cat = Cat::start(CatSettings::Kenwood { port, baud: 9600 }, ptt, Arc::new(|| {}));
+        assert!(settle(&cat).ptt_ready);
+        cat.ptt(true);
+        let wait = |cond: &dyn Fn(&RigInfo) -> bool| {
+            for _ in 0..300 {
+                if cond(&cat.info()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out: {:?}", cat.info());
+        };
+        wait(&|i| i.keyed);
+        // The one-second timeout unkeys it.
+        wait(&|i| !i.keyed && i.tx_timed_out);
+        std::thread::sleep(Duration::from_millis(100));
+        let h = heard.lock().unwrap();
+        let tx = h.iter().position(|c| c == "TX1").expect("keyed with TX1;");
+        assert!(h[tx..].iter().any(|c| c == "RX"), "unkeyed with RX;: {h:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn never_keys_unless_transmit_is_on() {
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let h = Arc::clone(&heard);
+        let (port, _keep) = fake_radio(text_command, move |cmd| {
+            h.lock().unwrap().push(String::from_utf8_lossy(cmd).into_owned());
+            if cmd == b"FA" { b"FA00014250000;".to_vec() } else { b"MD2;".to_vec() }
+        });
+        let cat = Cat::start(CatSettings::Kenwood { port, baud: 9600 }, PttSettings::default(), Arc::new(|| {}));
+        let i = settle(&cat);
+        assert!(!i.ptt_ready);
+        cat.ptt(true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!cat.info().keyed);
+        assert!(!heard.lock().unwrap().iter().any(|c| c.starts_with("TX")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_the_connection_unkeys() {
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let h = Arc::clone(&heard);
+        let (port, _keep) = fake_radio(text_command, move |cmd| {
+            h.lock().unwrap().push(String::from_utf8_lossy(cmd).into_owned());
+            if cmd == b"FA" { b"FA00014250000;".to_vec() } else { b"MD2;".to_vec() }
+        });
+        let ptt = PttSettings { method: PttMethod::Cat, kenwood_data: false, ..PttSettings::default() };
+        let cat = Cat::start(CatSettings::Kenwood { port, baud: 9600 }, ptt, Arc::new(|| {}));
+        settle(&cat);
+        cat.ptt(true);
+        for _ in 0..100 {
+            if cat.info().keyed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(cat);
+        std::thread::sleep(Duration::from_millis(100));
+        let h = heard.lock().unwrap();
+        assert!(h.iter().any(|c| c == "TX"), "Elecraft style TX;: {h:?}");
+        assert_eq!(h.iter().rfind(|c| c.starts_with("TX") || *c == "RX").map(String::as_str), Some("RX"));
+    }
+
+    #[test]
+    fn rigctld_keys_with_t() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let h = Arc::clone(&heard);
+        std::thread::spawn(move || {
+            if let Ok((s, _)) = l.accept() {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut w = s;
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    h.lock().unwrap().push(line.trim().to_string());
+                    let reply = match line.trim() {
+                        "f" => "7185000\n",
+                        "m" => "LSB\n2400\n",
+                        _ => "RPRT 0\n",
+                    };
+                    let _ = w.write_all(reply.as_bytes());
+                    line.clear();
+                }
+            }
+        });
+        let ptt = PttSettings { method: PttMethod::Cat, ..PttSettings::default() };
+        let cat = Cat::start(CatSettings::Rigctld { host: "127.0.0.1".into(), port }, ptt, Arc::new(|| {}));
+        for _ in 0..100 {
+            if cat.info().ptt_ready && cat.info().connected {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cat.ptt(true);
+        for _ in 0..100 {
+            if cat.info().keyed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cat.info().keyed, "{:?}", cat.info());
+        cat.ptt(false);
+        for _ in 0..100 {
+            if !cat.info().keyed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let h = heard.lock().unwrap().clone();
+        assert!(h.contains(&"T 1".to_string()) && h.contains(&"T 0".to_string()), "{h:?}");
+    }
+
+    #[test]
+    fn ptt_settings_default_to_off() {
+        let p: PttSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.method, PttMethod::Off);
+        assert!(!p.enabled());
+        let cat = CatSettings::Kenwood { port: "COM3".into(), baud: 9600 };
+        let rts = PttSettings { method: PttMethod::Rts, ..PttSettings::default() };
+        assert_eq!(separate_ptt_port(&cat, &rts), None, "the DigiRig's one port does both");
+        let other = PttSettings { port: "COM9".into(), ..rts.clone() };
+        assert_eq!(separate_ptt_port(&cat, &other), Some("COM9"));
+        assert_eq!(separate_ptt_port(&CatSettings::None, &other), Some("COM9"));
     }
 
     #[test]
@@ -679,7 +1148,11 @@ mod tests {
                 }
             }
         });
-        let cat = Cat::start(CatSettings::Rigctld { host: "127.0.0.1".into(), port }, Arc::new(|| {}));
+        let cat = Cat::start(
+            CatSettings::Rigctld { host: "127.0.0.1".into(), port },
+            PttSettings::default(),
+            Arc::new(|| {}),
+        );
         for _ in 0..50 {
             if cat.info().connected {
                 break;
