@@ -73,6 +73,12 @@ in each version is in the [changelog](CHANGELOG.md).
   transmit timeout (3 minutes by default) unkeys a stuck PTT, and quitting or
   crashing sends `RX;` before the port closes. While transmitting, the
   waterfall pauses so your own signal on the IF tap doesn't smear the history.
+- **Talk through the laptop headset.** The headset microphone goes to the
+  rig through the DigiRig (PTT keys with `TX1;`, audio from the data port),
+  with a voice filter, compressor and limiter, VOX, a four-message voice
+  keyer on F1 to F4 that can repeat your CQ, a quiet monitor of yourself,
+  and **QSO rec** for both sides of a contact. See
+  [`docs/headset.md`](docs/headset.md).
 - **Receive audio with noise reduction.** The rig's audio comes in through a
   DigiRig (or any USB sound card) and plays through the speakers, with the
   noise reduction, recording and tuning tools described
@@ -148,8 +154,9 @@ big **BYPASS** (or hold Space) that plays the unprocessed audio in step with
 the processed, a live spectrogram, REC and Last min, and the Library, Audio
 Lab and profiles. Optional read-only CAT (Kenwood, Elecraft and Yaesu
 serial, including the FT-817/818/857/897, Hamlib `rigctld`, or flrig) adds
-the frequency and mode to recordings and chooses profiles by band and mode. Lite never transmits and never changes
-the radio.
+the frequency and mode to recordings and chooses profiles by band and mode. Lite never changes the radio's
+settings, and it transmits only if you turn that on (Settings > Transmit): then it keys the radio through the
+DigiRig's RTS line or CAT, and has the same headset transmit, VOX, voice keyer and QSO rec as Seventy3.
 
 Download the file for your system from the table above. Lite isn't signed
 with a paid certificate, so each system asks once whether you trust it;

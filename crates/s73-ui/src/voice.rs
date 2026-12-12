@@ -86,10 +86,11 @@ enum Keyer {
         calls: u32,
         done_mark: u32,
     },
-    /// Listening between calls.
+    /// Listening between calls, since `since`.
     Waiting {
         i: usize,
         calls: u32,
+        since: Instant,
         until: Instant,
     },
 }
@@ -106,6 +107,9 @@ pub struct Voice {
     /// Which message is being recorded.
     taking: Option<usize>,
     built: TxAudioSettings,
+    /// Where the monitor plays when its setting is empty: the receive
+    /// audio's output.
+    default_monitor: String,
     /// Something to tell the user (and its colour).
     pub notice: Option<(String, Color32)>,
     status: TxStatus,
@@ -134,9 +138,16 @@ impl Voice {
             requested: false,
             taking: None,
             built: s.tx.clone(),
+            default_monitor: String::new(),
             notice: None,
             status: TxStatus::default(),
         }
+    }
+
+    /// The receive audio's output device (empty: the system default), where
+    /// the monitor plays unless the settings name another.
+    pub fn set_default_monitor(&mut self, device: &str) {
+        device.clone_into(&mut self.default_monitor);
     }
 
     pub fn engine(&self) -> &TxEngine {
@@ -233,9 +244,13 @@ impl Voice {
     /// Once a frame: follows the radio, runs the keyer, arms VOX, applies
     /// settings changes.
     pub fn frame(&mut self, ctx: &egui::Context, s: &mut VoiceSettings, radio: &RadioView) {
-        if s.tx != self.built {
-            self.engine.set_settings(&s.tx);
-            self.built = s.tx.clone();
+        let mut want = s.tx.clone();
+        if want.monitor_device.is_empty() {
+            want.monitor_device = self.default_monitor.clone();
+        }
+        if want != self.built {
+            self.engine.set_settings(&want);
+            self.built = want;
         }
         self.status = self.engine.status();
         if radio.timed_out && (self.keyer_busy() || s.tx.vox) {
@@ -255,6 +270,7 @@ impl Voice {
                         Keyer::Waiting {
                             i,
                             calls,
+                            since: Instant::now(),
                             until: Instant::now() + Duration::from_secs_f32(s.repeat_gap_s.max(1.0)),
                         }
                     } else {
@@ -264,8 +280,12 @@ impl Voice {
                     self.stop_keyer();
                 }
             }
-            Keyer::Waiting { i, calls, until } => {
-                if self.vox_keyed() || self.status.vox_speech && s.tx.vox || radio.keyed || !s.repeat {
+            Keyer::Waiting { i, calls, since, until } => {
+                // The radio takes a moment to report the unkey, and the
+                // meters lag by 100 ms: judge only after that.
+                let settled = since.elapsed() > Duration::from_millis(600);
+                let answered = self.vox_keyed() || (settled && (radio.keyed || (s.tx.vox && self.status.vox_speech)));
+                if answered || !s.repeat {
                     // Someone answered (or you spoke, or keyed): stop calling.
                     self.keyer = Keyer::Idle;
                 } else if Instant::now() >= until {
@@ -427,7 +447,7 @@ impl Voice {
             combo(ui, "tx_rig", &mut t.rig_device, "Automatic (USB sound card)", &outputs);
             ui.end_row();
             ui.label("Headset (monitor)");
-            combo(ui, "tx_mon", &mut t.monitor_device, "System default", &outputs);
+            combo(ui, "tx_mon", &mut t.monitor_device, "Same as the receive audio", &outputs);
             ui.end_row();
             ui.label("Mic gain");
             ui.add(egui::Slider::new(&mut t.dsp.mic_gain_db, -10.0..=30.0).suffix(" dB").step_by(1.0));

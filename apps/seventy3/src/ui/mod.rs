@@ -2103,6 +2103,7 @@ impl eframe::App for App {
         }
         let view = radio_view(&rig);
         if self.launch.screenshot.is_none() {
+            self.voice.set_default_monitor(&self.settings.audio.output_device);
             self.voice.frame(&ctx, &mut self.settings.voice, &view);
         }
         self.take_frames(&ctx, &rig);

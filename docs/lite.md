@@ -6,8 +6,9 @@ SignaLink and the like), a radio's own USB audio, a line input, a virtual
 audio cable, or a WAV file. It has no panadapter: that needs the RTL-SDR on
 a modified TS-480's IF, which is what Seventy3 itself is for.
 
-Lite never transmits and never changes the radio. Its CAT connection, if you
-give it one, only reads the frequency and mode.
+Lite never changes the radio's settings. Its CAT connection, if you give it
+one, only reads the frequency and mode. Lite transmits only if you turn that
+on in Settings > Transmit (see [Transmit](#transmit-optional) below).
 
 ## Install and first start
 
@@ -104,6 +105,30 @@ data modes.
 Lite holds the serial port's RTS and DTR lines low, so an interface that
 keys the radio on either of them can't transmit (except with the RTS/CTS
 handshake, above).
+
+## Transmit (optional)
+
+Off by default. Settings > Transmit > **Key the radio with**:
+
+- **RTS line (DigiRig)**: most sound card interfaces key the radio on the
+  RTS line of their serial port. Leave the port on *Same as the radio
+  connection* when CAT goes through the DigiRig too, or pick the port.
+- **DTR line**: for interfaces that key on DTR.
+- **CAT command**: Kenwood (`TX1;`, audio from the data port, on the TS-480,
+  TS-590 and TS-2000; untick it for Elecraft's `TX;`), Yaesu text CAT
+  (`TX1;`/`TX0;`; set the radio's SSB audio source to the rear or USB
+  input), the FT-817 family (CAT PTT; these radios take data-jack audio only
+  in DIG or PKT mode), Hamlib rigctld (`T 1`) and flrig (`rig.set_ptt`).
+
+With transmit on, a row at the bottom of the window has **PTT** (click, or
+hold Space; Space no longer works the bypass), and Esc always unkeys. The
+timeout (3 minutes by default) unkeys a stuck PTT, and closing Lite unkeys
+the radio first. Lite holds RTS and DTR low at all other times.
+
+**Headset**: tick *Send the headset microphone to the radio* in the same tab
+to talk through the computer, with VOX, the voice keyer and QSO rec. See
+[`headset.md`](headset.md). Without it, the radio uses its own microphone
+and Lite only keys it.
 
 ## The loopback test
 

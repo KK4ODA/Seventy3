@@ -557,6 +557,8 @@ impl TxThread {
 
     fn finish_play(&mut self) {
         if self.playing.take().is_some() {
+            // VOX heard the message; it mustn't key the radio on its tail.
+            self.chain.reset_vox();
             self.shared.play_done.fetch_add(1, Ordering::Relaxed);
         }
     }
