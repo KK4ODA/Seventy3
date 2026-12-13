@@ -328,7 +328,7 @@ impl Voice {
     /// switch, VOX, the keyer buttons, repeat and the TX meter. With the
     /// headset off, the rest show but are greyed out.
     pub fn bar(&mut self, ui: &mut Ui, s: &mut VoiceSettings, radio: &RadioView) {
-        let head = if s.tx.enabled { RichText::new("Headset").strong() } else { RichText::new("Headset") };
+        let head = if s.tx.enabled { RichText::new("Headset TX").strong() } else { RichText::new("Headset TX") };
         ui.toggle_value(&mut s.tx.enabled, head).on_hover_text(
             "Talk through the computer's headset: the headset microphone goes to the radio when you transmit. \
              Off: the radio uses its own microphone. Devices and levels are in Settings.",
