@@ -54,9 +54,10 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 
 # What to say about this version's testing status. Update for each release.
 STATUS_NOTE = (
-    f"<b>Version {VERSION}</b> adds transmitting from the laptop headset: the headset microphone goes to the "
+    f"<b>Version {VERSION}</b> transmits from the laptop headset: the headset microphone goes to the "
     "rig through the DigiRig, with VOX, a voice keyer on F1 to F4 and QSO recording (Settings, Headset TX; "
-    "see docs/headset.md on GitHub). This guide covers getting on the air with the rig's own microphone, which "
+    "see docs/headset.md on GitHub). On Automatic, the audio and microphone follow the headset when it is "
+    "plugged in and return to the laptop when it is unplugged. This guide covers getting on the air with the rig's own microphone, which "
     "is unchanged since 0.2.5. The headset features have run on simulated hardware, not yet on a real station. "
     "If anything on your station doesn't match this guide, please report it (see the last page)."
 )

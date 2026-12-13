@@ -11,8 +11,11 @@ talk, and hear the band in the same headset.
 
 ## Setting it up
 
-1. **Receive audio to the headset.** Settings > Audio: *Speakers* = the
-   headset (a USB headset isn't chosen automatically, so pick it by name).
+1. **Receive audio to the headset.** Leave Settings > Audio > *Speakers* on
+   *Automatic*: the receive audio plays in the headset while one is
+   connected (USB, Bluetooth or the laptop's jack) and on the laptop's
+   speakers when it isn't. It moves within a couple of seconds of plugging
+   the headset in or out. Pick a device by name only to pin it there.
 2. **Turn on headset transmit.**
    - Seventy3: click **Headset** at the start of the headset row, under
      the toolbar (the same switch as Settings > **Headset TX** > *Send the
@@ -22,10 +25,19 @@ talk, and hear the band in the same headset.
      always uses `TX0;`.
    - Lite: Settings > **Transmit**: choose how to key the radio (RTS for a
      DigiRig), then tick *Send the headset microphone to the radio*.
-3. **Devices.** *Microphone*: the headset. *To the radio*: the DigiRig's
-   output (Automatic finds a USB sound card, never a headset). *Headset
-   (monitor)*: where keyer previews and the optional monitor play (the
-   receive audio's output unless you pick another).
+3. **Devices.** Automatic is right for all of them:
+   - *Microphone*: the headset's microphone while the headset is connected,
+     the laptop's otherwise. It switches between overs, never while you
+     are transmitting.
+   - *To the radio*: the DigiRig's output (Automatic finds a USB sound
+     card, never a headset, even one with the same name as the DigiRig).
+   - *Headset (monitor)*: where keyer previews and the optional monitor
+     play: the same device as the receive audio unless you pick another.
+
+   Seventy3 tells a headset from the DigiRig by what Windows says the
+   device is. If yours is a headset that Windows lists as plain
+   "Speakers", it is still preferred over the laptop's own speakers, but
+   if it ever lands on the wrong device, pick each one by name.
 4. **Levels.** Talk normally with the radio into a dummy load (or at low
    power) and watch the radio's ALC. Set the radio's data input level menu,
    and *Level to the radio* here, so the ALC barely moves on voice peaks.

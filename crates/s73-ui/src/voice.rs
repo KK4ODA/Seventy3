@@ -463,7 +463,7 @@ impl Voice {
         };
         egui::Grid::new("tx_dev").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Microphone");
-            combo(ui, "tx_mic", &mut t.mic_device, "System default", &inputs);
+            combo(ui, "tx_mic", &mut t.mic_device, "Automatic (headset, else laptop mic)", &inputs);
             ui.end_row();
             ui.label("To the radio");
             combo(ui, "tx_rig", &mut t.rig_device, "Automatic (USB sound card)", &outputs);

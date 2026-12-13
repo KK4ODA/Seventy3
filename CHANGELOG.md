@@ -4,6 +4,24 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.4.2] - 2026-12-13
+
+### Fixed
+
+- **The headset just works.** On Automatic, the receive audio, the
+  microphone and the monitor now go to the headset while one is connected
+  and back to the laptop's speakers and microphone when it is unplugged,
+  within a couple of seconds and without stopping the radio's audio or a
+  recording. A transmission, a keyer message or a recording in progress is
+  never interrupted: the microphone moves once it ends.
+- A USB headset is no longer mistaken for the DigiRig. Many use the same
+  chip and the same name ("USB Audio Device"); Seventy3 now goes by what
+  Windows says the device is (headset, headphones, speakers), so Automatic
+  never takes a headset for the radio's sound card, nor the radio's card
+  for your speakers or microphone.
+- The receive audio and the headset monitor no longer end up on different
+  devices when both are on Automatic.
+
 ## [0.4.1] - 2026-12-12
 
 ### Changed
