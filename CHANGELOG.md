@@ -4,6 +4,18 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.4.3] - 2026-12-13
+
+### Fixed
+
+- **"A sound card stopped (unplugged?)" every so often while receiving.**
+  Windows reports a brief gap in a sound card's input (common with USB
+  microphones and the DigiRig) as a glitch, and Seventy3 took any such
+  report for the card going away: it closed and reopened every sound card,
+  which also cut a recording or the QSO log short. Glitches are now
+  ignored; only a card that really stops (unplugged, or taken over by
+  Windows) is reopened.
+
 ## [0.4.2] - 2026-12-13
 
 ### Fixed

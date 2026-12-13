@@ -1101,6 +1101,16 @@ pub(crate) fn with_fallback<T>(
     })
 }
 
+/// Whether a stream error means the stream has stopped and must be opened
+/// again. A glitch (Windows reports a gap in a USB microphone's or the
+/// DigiRig's input as an xrun), a refused real-time priority, or a default
+/// device change (only for streams following the default) leave the stream
+/// running: reopening for them dropped the audio, the recording and the QSO
+/// log every so often for nothing.
+pub(crate) fn stops_stream(e: &cpal::Error) -> bool {
+    !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged)
+}
+
 pub(crate) fn build_input(
     dev: &cpal::Device,
     cfg: &cpal::SupportedStreamConfig,
@@ -1140,9 +1150,13 @@ pub(crate) fn build_input(
                 }
                 wake.unpark();
             },
-            move |e| {
-                log::warn!("audio input: {e}");
-                failed.store(true, Ordering::Relaxed);
+            move |e: cpal::Error| {
+                if stops_stream(&e) {
+                    log::warn!("audio input: {e}");
+                    failed.store(true, Ordering::Relaxed);
+                } else {
+                    log::debug!("audio input: {e}");
+                }
             },
             None,
         )
@@ -1208,9 +1222,13 @@ pub(crate) fn build_output(
                 }
                 peak.store(p.to_bits(), Ordering::Relaxed);
             },
-            move |e| {
-                log::warn!("audio output: {e}");
-                failed.store(true, Ordering::Relaxed);
+            move |e: cpal::Error| {
+                if stops_stream(&e) {
+                    log::warn!("audio output: {e}");
+                    failed.store(true, Ordering::Relaxed);
+                } else {
+                    log::debug!("audio output: {e}");
+                }
             },
             None,
         )
@@ -1262,6 +1280,18 @@ mod tests {
         assert!(pick_input("", &inputs[..1]).is_err(), "must not fall back to the built-in mic");
         assert_eq!(pick_input("Microphone Array (Realtek(R) Audio)", &inputs).unwrap(), inputs[0].name);
         assert!(pick_input("Gone", &inputs).is_err());
+    }
+
+    #[test]
+    fn glitches_dont_stop_the_audio() {
+        for k in [cpal::ErrorKind::Xrun, cpal::ErrorKind::RealtimeDenied, cpal::ErrorKind::DeviceChanged] {
+            assert!(!stops_stream(&k.into()), "{k:?}");
+        }
+        for k in
+            [cpal::ErrorKind::DeviceNotAvailable, cpal::ErrorKind::StreamInvalidated, cpal::ErrorKind::BackendError]
+        {
+            assert!(stops_stream(&k.into()), "{k:?}");
+        }
     }
 
     #[test]
