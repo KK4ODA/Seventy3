@@ -54,11 +54,12 @@ VERSION = ".".join(FULL_VERSION.split(".")[:2])
 
 # What to say about this version's testing status. Update for each release.
 STATUS_NOTE = (
-    f"<b>Version {VERSION}</b> transmits from the laptop headset: the headset microphone goes to the "
-    "rig through the DigiRig, with VOX, a voice keyer on F1 to F4 and QSO recording (Settings, Headset TX; "
-    "see docs/headset.md on GitHub). On Automatic, the audio and microphone follow the headset when it is "
-    "plugged in and return to the laptop when it is unplugged. This guide covers getting on the air with the rig's own microphone, which "
-    "is unchanged since 0.2.5. The headset features have run on simulated hardware, not yet on a real station. "
+    f"<b>Version {VERSION}</b> keeps you inside your licence: with your US licence class set "
+    "(Settings, Display), PTT, Space, VOX, the voice keyer and TUNE are refused where your class may not "
+    "transmit the radio's mode, and POTA spots you can't answer are marked. It also fits every window on a "
+    "13-inch laptop screen. The headset transmit features of 0.4 (Settings, Headset TX; see docs/headset.md "
+    "on GitHub) are unchanged. The lockout and the headset features have run on simulated hardware, not yet on "
+    "a real station; the rig's own microphone PTT can't be stopped from the computer. "
     "If anything on your station doesn't match this guide, please report it (see the last page)."
 )
 
@@ -584,7 +585,8 @@ everyday = [
             ["Change band or mode", "Use the buttons at the top. Each band remembers where you left it."],
             ["See your privileges", f"The strip above the spectrum shows US privileges for each licence class "
              f"(E, A, G, T): red CW and data, green phone, grey CW only. Set your class in "
-             f"{ui('Settings' + SEP + 'Display')} to highlight it; point at a segment for details."],
+             f"{ui('Settings' + SEP + 'Display')} to highlight it; Seventy3 then won't transmit outside it. "
+             f"Point at a segment for details."],
             ["Work a POTA activator", "Click the spot in the list, or its label on the waterfall. "
              "Seventy3 sets the frequency and mode."],
             ["Transmit", f"Hold {ui('Space')}, or click {ui('PTT')}. {ui('Esc')} always stops."],
