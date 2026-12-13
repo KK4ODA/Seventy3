@@ -125,6 +125,16 @@ hold Space; Space no longer works the bypass), and Esc always unkeys. The
 timeout (3 minutes by default) unkeys a stuck PTT, and closing Lite unkeys
 the radio first. Lite holds RTS and DTR low at all other times.
 
+**Your licence** (same tab): pick your US licence class and Lite won't key
+the radio where that class may not transmit the radio's mode (FCC Part 97,
+2200 m to 24 GHz). Lite sends the headset, so it counts as voice in every
+mode but CW and FSK, and the whole signal must fit: with a General licence,
+LSB at 7.176 MHz is refused because the voice reaches below 7.175. PTT,
+VOX and the keyer all stop, and the transmit row says *Outside ...
+privileges*; point at it for why and where you can go. The check needs the
+radio connection (Settings > Radio) to see the frequency; without one the
+row says *Privileges not checked*.
+
 **Headset**: tick *Send the headset microphone to the radio* in the same tab
 to talk through the computer, with VOX, the voice keyer and QSO rec. See
 [`headset.md`](headset.md). Without it, the radio uses its own microphone

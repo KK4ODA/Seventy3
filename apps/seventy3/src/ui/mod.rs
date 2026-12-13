@@ -275,7 +275,13 @@ fn build_spots(s: &Settings, notify: &Notify) -> SpotFeed {
 /// The value at fraction `q` of the sorted values (q = 0.2: 20th percentile).
 /// What the voice controls need to know about the rig.
 fn radio_view(rig: &RigState) -> RadioView {
-    RadioView { connected: rig.connected, keyed: rig.ptt_engaged, busy: rig.tuning, timed_out: rig.tx_timed_out }
+    RadioView {
+        connected: rig.connected,
+        keyed: rig.ptt_engaged,
+        busy: rig.tuning,
+        timed_out: rig.tx_timed_out,
+        blocked: if rig.connected { rig.privilege_refusal(false) } else { None },
+    }
 }
 
 /// Audio settings to run with: none while taking a screenshot.
@@ -1218,7 +1224,8 @@ impl App {
     fn tune_button(&mut self, ui: &mut Ui, rig: &RigState) {
         let (rect, resp) = ui.allocate_exact_size(vec2(78.0, 50.0), Sense::click());
         let tuning = rig.tuning;
-        let enabled = rig.connected && (tuning || !(rig.transmitting || rig.ptt_engaged));
+        let refusal = if rig.connected && !tuning { rig.privilege_refusal(true) } else { None };
+        let enabled = rig.connected && (tuning || !(rig.transmitting || rig.ptt_engaged)) && refusal.is_none();
         let fill = if tuning {
             theme::WARN
         } else if resp.hovered() && enabled {
@@ -1262,10 +1269,13 @@ impl App {
             egui::FontId::proportional(11.0),
             if tuning { theme::BG } else { theme::TEXT_DIM },
         );
-        let resp = resp.on_hover_text(
-            "Sends a low-power carrier for your antenna tuner, then puts the power and mode back. \
-             Click again or press Esc to stop early.",
-        );
+        let resp = match &refusal {
+            Some(why) => resp.on_hover_text(format!("No tune here: {why}")),
+            None => resp.on_hover_text(
+                "Sends a low-power carrier for your antenna tuner, then puts the power and mode back. \
+                 Click again or press Esc to stop early.",
+            ),
+        };
         if resp.clicked() && enabled {
             if tuning {
                 self.rig.tune_stop();
@@ -1333,7 +1343,12 @@ impl App {
             ui.label(RichText::new("TX timeout").small().color(theme::WARN))
                 .on_hover_text("The transmit timeout unkeyed the rig. Change it in Settings → Rig.");
         }
-        if let Some(e) = &rig.ptt_error {
+        let outside = if rig.connected { rig.privilege_refusal(false) } else { None };
+        if let Some(why) = outside.as_ref().or(rig.ptt_error.as_ref().filter(|e| e.contains("privileges"))) {
+            let class = rig.licence.map_or("your", |c| c.label());
+            ui.label(RichText::new(format!("Outside {class} privileges")).small().color(theme::TX))
+                .on_hover_text(format!("Seventy3 won't key the rig here. {why}"));
+        } else if let Some(e) = &rig.ptt_error {
             ui.label(RichText::new("TX refused").small().color(theme::TX)).on_hover_text(e.as_str());
         }
     }
@@ -2096,6 +2111,7 @@ impl eframe::App for App {
         }
         self.audio.set_muted(on_air && self.settings.audio.mute_on_tx);
         self.audio.set_on_air(on_air);
+        self.rig.set_licence(self.settings.display.licence_class);
         let source = if self.settings.voice.tx.enabled { TxSource::DataPort } else { TxSource::RigMic };
         if self.tx_source != Some(source) {
             self.rig.set_tx_source(source);
@@ -2164,12 +2180,13 @@ impl eframe::App for App {
             let spots_feed = &self.spots;
             let pota = &mut self.settings.pota;
             let spots_ui = &mut self.spots_ui;
+            let licence = self.settings.display.licence_class;
             egui::Panel::right("spots")
                 .resizable(true)
                 .default_size(400.0)
                 .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 8)))
                 .show(ui, |ui| {
-                    clicked = spots::show(ui, &feed, pota, spots_ui, rig.freq_hz, || spots_feed.refresh_now());
+                    clicked = spots::show(ui, &feed, pota, spots_ui, rig.freq_hz, licence, || spots_feed.refresh_now());
                 });
             if let Some(id) = clicked {
                 self.tune_spot(id, &rig);

@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 
 use s73_app::Notify;
+use s73_app::bandplan::{self, Emission, LicenceClass, Signal};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -111,11 +112,14 @@ pub struct PttSettings {
     pub kenwood_data: bool,
     /// Unkey after this many seconds of transmitting (0: never).
     pub timeout_s: u32,
+    /// Your US licence class: when set, Lite keys the radio only inside its
+    /// privileges (which needs the radio connection, to know where it is).
+    pub licence: Option<LicenceClass>,
 }
 
 impl Default for PttSettings {
     fn default() -> Self {
-        PttSettings { method: PttMethod::Off, port: String::new(), kenwood_data: true, timeout_s: 180 }
+        PttSettings { method: PttMethod::Off, port: String::new(), kenwood_data: true, timeout_s: 180, licence: None }
     }
 }
 
@@ -162,6 +166,31 @@ pub struct RigInfo {
     pub tx_timed_out: bool,
     /// Why the last PTT failed.
     pub ptt_error: Option<String>,
+}
+
+impl RigInfo {
+    /// Why `licence` doesn't allow transmitting here, if it doesn't. `None`
+    /// also when the frequency isn't known (no radio connection): then
+    /// there's nothing to check against.
+    pub fn privilege_refusal(&self, licence: Option<LicenceClass>) -> Option<String> {
+        let (class, hz) = (licence?, self.freq_hz?);
+        bandplan::check(class, Signal::at(hz, voice_emission(self.mode.as_deref()))).err()
+    }
+}
+
+/// What Lite puts on the air in the radio's `mode`. Lite sends the headset,
+/// so it's voice in every mode but CW (a carrier) and FSK; in a data or
+/// unknown mode, voice whose sideband isn't known.
+pub fn voice_emission(mode: Option<&str>) -> Emission {
+    match mode {
+        Some("USB") => Emission::Usb,
+        Some("LSB") => Emission::Lsb,
+        Some("CW" | "CW-R") => Emission::Cw,
+        Some("AM") => Emission::Am,
+        Some("FM" | "C4FM" | "WFM") => Emission::Fm,
+        Some("FSK" | "FSK-R") => Emission::Data,
+        _ => Emission::Phone,
+    }
 }
 
 pub struct Cat {
@@ -682,8 +711,23 @@ impl Worker {
             want = Some(on);
         }
         if let Some(on) = want {
+            let refusal = if on && !self.keyed() && self.ptt.licence.is_some() {
+                // Where the radio is now, not up to a second ago.
+                if let Some(Ok((hz, mode))) = src.as_mut().map(|s| s.read()) {
+                    self.update(|g| {
+                        g.freq_hz = Some(hz);
+                        g.mode = mode;
+                    });
+                }
+                self.info.lock().ok().and_then(|g| g.privilege_refusal(self.ptt.licence))
+            } else {
+                None
+            };
             if on && !ready {
                 self.update(|g| g.ptt_error = Some("The radio isn't connected".into()));
+            } else if let Some(why) = refusal {
+                log::warn!("PTT refused: {why}");
+                self.update(|g| g.ptt_error = Some(why));
             } else if on != self.keyed() {
                 if on {
                     match self.key(src, line, true) {
@@ -822,6 +866,26 @@ pub fn band_of(hz: u64) -> Option<&'static str> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn refuses_outside_your_privileges() {
+        let at = |hz: Option<u64>, mode: Option<&str>| RigInfo {
+            freq_hz: hz,
+            mode: mode.map(String::from),
+            ..RigInfo::default()
+        };
+        let g = Some(LicenceClass::General);
+        assert!(at(Some(14_285_000), Some("USB")).privilege_refusal(g).is_none());
+        assert!(at(Some(14_200_000), Some("USB")).privilege_refusal(g).is_some());
+        assert!(at(Some(14_200_000), Some("USB")).privilege_refusal(None).is_none());
+        // In a data mode Lite still sends the headset: voice, either side.
+        assert!(at(Some(14_074_000), Some("DATA")).privilege_refusal(g).is_some());
+        assert!(at(Some(14_030_000), Some("CW")).privilege_refusal(g).is_none());
+        // No frequency (no CAT): nothing to check against.
+        assert!(at(None, None).privilege_refusal(g).is_none());
+        assert_eq!(voice_emission(Some("LSB")), Emission::Lsb);
+        assert_eq!(voice_emission(None), Emission::Phone);
+    }
 
     #[test]
     fn parses_answers() {

@@ -642,7 +642,13 @@ impl LiteApp {
 
     fn radio_view(&self) -> RadioView {
         let i = self.cat.info();
-        RadioView { connected: i.ptt_ready, keyed: i.keyed, busy: false, timed_out: i.tx_timed_out }
+        RadioView {
+            connected: i.ptt_ready,
+            keyed: i.keyed,
+            busy: false,
+            timed_out: i.tx_timed_out,
+            blocked: i.privilege_refusal(self.settings.ptt.licence),
+        }
     }
 
     /// PTT from Space, Esc, F1 to F4, VOX and the keyer; muting while
@@ -713,8 +719,19 @@ impl LiteApp {
                 ui.label(RichText::new("TX timeout").small().color(theme::WARN))
                     .on_hover_text("The transmit timeout unkeyed the radio (Settings > Transmit)");
             }
-            if let Some(e) = &info.ptt_error {
+            let licence = self.settings.ptt.licence;
+            let outside = info.privilege_refusal(licence);
+            if let Some(why) = outside.as_ref().or(info.ptt_error.as_ref().filter(|e| e.contains("privileges"))) {
+                let class = licence.map_or("your", |c| c.label());
+                ui.label(RichText::new(format!("Outside {class} privileges")).small().color(theme::TX))
+                    .on_hover_text(format!("Lite won't key the radio here. {why}"));
+            } else if let Some(e) = &info.ptt_error {
                 ui.label(RichText::new("PTT problem").small().color(theme::TX)).on_hover_text(e.as_str());
+            } else if licence.is_some() && info.freq_hz.is_none() {
+                ui.label(RichText::new("Privileges not checked").small().color(theme::WARN)).on_hover_text(
+                    "Lite can't see the radio's frequency, so it can't keep you inside your privileges. \
+                     Connect the radio in Settings > Radio.",
+                );
             }
             ui.separator();
             self.voice.bar(ui, &mut self.settings.voice, &view);
@@ -776,6 +793,23 @@ impl LiteApp {
             if p.method != PttMethod::Off {
                 ui.label("Timeout");
                 ui.add(egui::DragValue::new(&mut p.timeout_s).range(0..=900).suffix(" s (0: never)"));
+                ui.end_row();
+                ui.label("Your licence");
+                let shown = p.licence.map_or("Not set: no privilege check", |c| c.label());
+                egui::ComboBox::from_id_salt("lite_licence")
+                    .selected_text(shown)
+                    .width(260.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut p.licence, None, "Not set: no privilege check");
+                        for c in s73_app::bandplan::LicenceClass::ALL {
+                            ui.selectable_value(&mut p.licence, Some(c), c.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "US privileges (FCC Part 97). Lite won't key the radio where your class may not \
+                     transmit the radio's mode; it needs the radio connection to know where that is.",
+                    );
                 ui.end_row();
             }
         });

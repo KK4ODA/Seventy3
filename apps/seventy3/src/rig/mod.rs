@@ -3,6 +3,8 @@
 //!
 //! Transmit safety is enforced here rather than in the UI:
 //! * a transmit timeout unkeys the rig after a configurable time;
+//! * with a licence class set, the rig is keyed only where that class may
+//!   transmit the rig's mode, and unkeyed if it's tuned out while keyed;
 //! * dropping the [`RigHandle`] (normal exit or a panic unwinding through the
 //!   UI) sends `RX;` before the port is closed.
 
@@ -17,6 +19,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use protocol::{Answer, Mode, cmd};
+
+use crate::bandplan::{self, Emission, LicenceClass, Signal};
 
 /// A byte stream to the rig: a serial port, or the simulator.
 pub trait Transport: Send {
@@ -86,11 +90,48 @@ pub struct RigState {
     pub settings_read: Option<Instant>,
     /// Most recent problem, for the status bar.
     pub error: Option<String>,
+    /// Your licence class. When set, Seventy3 keys the rig (PTT, VOX, the
+    /// keyer, a tune) only inside its privileges.
+    pub licence: Option<LicenceClass>,
 }
 
 impl RigState {
+    /// The frequency the rig transmits on: VFO B in split, plus any XIT.
+    /// `None` in split until VFO B has been read.
+    pub fn tx_hz(&self) -> Option<u64> {
+        let base = if self.split { self.freq_b_hz? } else { self.freq_hz };
+        let hz = if self.xit_on { (base as i64 + i64::from(self.rit_xit_hz)).max(0) as u64 } else { base };
+        (hz > 0).then_some(hz)
+    }
+
+    /// Why your licence doesn't allow transmitting now, if it doesn't: in
+    /// the rig's mode, or as a carrier for a tune. Always `None` with no
+    /// licence set.
+    pub fn privilege_refusal(&self, tune: bool) -> Option<String> {
+        let class = self.licence?;
+        let Some(hz) = self.tx_hz() else {
+            return Some(
+                "The rig hasn't reported its transmit frequency yet, so your privileges can't be checked".into(),
+            );
+        };
+        let emission = if tune { Emission::Cw } else { self.mode.map_or(Emission::Phone, emission_of) };
+        bandplan::check(class, Signal::at(hz, emission)).err()
+    }
+
     pub fn passband(&self) -> Option<protocol::Passband> {
         self.mode.map(|m| protocol::passband(m, self.high_cut, self.low_cut))
+    }
+}
+
+/// What the rig sends in `mode` when keyed.
+pub fn emission_of(mode: Mode) -> Emission {
+    match mode {
+        Mode::Lsb => Emission::Lsb,
+        Mode::Usb => Emission::Usb,
+        Mode::Cw | Mode::CwR => Emission::Cw,
+        Mode::Fm => Emission::Fm,
+        Mode::Am => Emission::Am,
+        Mode::Fsk | Mode::FskR => Emission::Data,
     }
 }
 
@@ -166,6 +207,17 @@ impl RigHandle {
 
     pub fn ptt(&self, on: bool) {
         self.send(RigCommand::Ptt(on));
+    }
+
+    /// Your licence class; `None` turns the privilege check off.
+    pub fn set_licence(&self, licence: Option<LicenceClass>) {
+        let mut s = lock(&self.state);
+        if s.licence != licence {
+            s.licence = licence;
+            if licence.is_none() && s.ptt_error.as_deref().is_some_and(|e| e.contains("privileges")) {
+                s.ptt_error = None;
+            }
+        }
     }
 
     pub fn set_tx_source(&self, source: TxSource) {
@@ -417,6 +469,7 @@ impl<'a> Session<'a> {
                 .and_then(|_| if self.tune.is_some() { Ok(()) } else { self.apply_mode(mode) })
                 .and_then(|_| self.apply_freq(freq))
                 .and_then(|_| self.check_tx_timeout())
+                .and_then(|_| self.check_privileges())
                 .and_then(|_| self.check_tune())
                 .and_then(|_| self.poll());
             if let Err(e) = result {
@@ -481,6 +534,15 @@ impl<'a> Session<'a> {
 
     fn apply_ptt(&mut self, ptt: Option<bool>) -> io::Result<()> {
         let Some(on) = ptt else { return Ok(()) };
+        if on && !self.ptt && self.tune.is_none() {
+            let refusal = lock(self.state).privilege_refusal(false);
+            if let Some(why) = refusal {
+                log::warn!("PTT refused: {why}");
+                lock(self.state).ptt_error = Some(why);
+                (self.notify)();
+                return Ok(());
+            }
+        }
         if on {
             if self.tx_source == TxSource::DataPort && self.tune.is_none() {
                 self.write(cmd::TX_DATA)?;
@@ -518,6 +580,13 @@ impl<'a> Session<'a> {
         }
         let Some((power_w, mode, duration)) = start else { return Ok(()) };
         if self.tune.is_some() || self.ptt {
+            return Ok(());
+        }
+        let refusal = lock(self.state).privilege_refusal(true);
+        if let Some(why) = refusal {
+            log::warn!("Tune refused: {why}");
+            lock(self.state).tune_error = Some(why);
+            (self.notify)();
             return Ok(());
         }
         let restore_mode = lock(self.state).mode;
@@ -585,6 +654,26 @@ impl<'a> Session<'a> {
             self.apply_mode(Some(m))?;
         }
         lock(self.state).tuning = false;
+        (self.notify)();
+        Ok(())
+    }
+
+    /// Unkeys if the rig has been tuned (or switched to a mode) outside
+    /// your privileges while Seventy3 has it keyed.
+    fn check_privileges(&mut self) -> io::Result<()> {
+        if !self.ptt {
+            return Ok(());
+        }
+        let tune = self.tune.is_some();
+        let Some(why) = lock(self.state).privilege_refusal(tune) else { return Ok(()) };
+        log::warn!("Unkeying: {why}");
+        if tune {
+            self.finish_tune()?;
+            lock(self.state).tune_error = Some(why);
+        } else {
+            self.apply_ptt(Some(false))?;
+            lock(self.state).ptt_error = Some(why);
+        }
         (self.notify)();
         Ok(())
     }
@@ -902,6 +991,67 @@ mod tests {
         rig.ptt(false);
         wait_for("rx", || !shared.transmitting.load(Ordering::Relaxed));
         wait_for("rx reported", || !rig.state().transmitting);
+    }
+
+    #[test]
+    fn keys_only_inside_your_privileges() {
+        let (rig, shared) = sim_handle(fast());
+        wait_for("connect", || rig.state().connected);
+        rig.set_licence(Some(LicenceClass::General));
+        rig.set_mode(Mode::Usb);
+        // 14.200 USB: Extra and Advanced only.
+        rig.set_freq(14_200_000);
+        wait_for("tuned", || rig.state().freq_hz == 14_200_000 && rig.state().mode == Some(Mode::Usb));
+        rig.ptt(true);
+        wait_for("refused", || rig.state().ptt_error.is_some());
+        assert!(rig.state().ptt_error.unwrap().contains("outside General privileges"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!shared.transmitting.load(Ordering::Relaxed));
+        assert!(!rig.state().ptt_engaged);
+        // A tune is a CW carrier: General has no CW below 14.025 either.
+        rig.set_freq(14_010_000);
+        wait_for("tuned low", || rig.state().freq_hz == 14_010_000);
+        rig.tune(10, Mode::Am, Duration::from_secs(5));
+        wait_for("tune refused", || rig.state().tune_error.is_some());
+        assert!(!shared.transmitting.load(Ordering::Relaxed));
+        // 14.285 USB is General phone: keys.
+        rig.set_freq(14_285_000);
+        wait_for("tuned back", || rig.state().freq_hz == 14_285_000);
+        rig.ptt(true);
+        wait_for("tx", || shared.transmitting.load(Ordering::Relaxed));
+        assert!(rig.state().ptt_error.is_none());
+        // Tuned out of the segment while keyed: unkeyed, and told why.
+        rig.set_freq(14_150_000);
+        wait_for("unkeyed", || !shared.transmitting.load(Ordering::Relaxed));
+        wait_for("why", || rig.state().ptt_error.is_some());
+        assert!(!rig.state().ptt_engaged);
+        // No licence, no check.
+        rig.set_licence(None);
+        assert!(rig.state().ptt_error.is_none());
+        rig.ptt(true);
+        wait_for("tx anywhere", || shared.transmitting.load(Ordering::Relaxed));
+        rig.ptt(false);
+    }
+
+    #[test]
+    fn transmit_frequency_follows_split_and_xit() {
+        let mut s = RigState { freq_hz: 14_285_000, licence: Some(LicenceClass::General), ..RigState::default() };
+        s.mode = Some(Mode::Usb);
+        assert_eq!(s.tx_hz(), Some(14_285_000));
+        assert!(s.privilege_refusal(false).is_none());
+        s.split = true;
+        assert_eq!(s.tx_hz(), None, "VFO B not read yet");
+        assert!(s.privilege_refusal(false).is_some());
+        s.freq_b_hz = Some(14_200_000);
+        assert!(s.privilege_refusal(false).is_some(), "transmits on VFO B");
+        s.split = false;
+        s.xit_on = true;
+        s.rit_xit_hz = -62_000;
+        assert_eq!(s.tx_hz(), Some(14_223_000));
+        assert!(s.privilege_refusal(false).is_some(), "XIT moves it below 14.225");
+        assert!(s.privilege_refusal(true).is_some(), "General has nothing at 14.223, not even CW");
+        s.rit_xit_hz = -57_000;
+        assert!(s.privilege_refusal(false).is_none(), "14.228 USB is General phone");
     }
 
     #[test]

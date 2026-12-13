@@ -1,6 +1,6 @@
 [package]
 name = "s73-app"
-description = "Seventy3's shared app plumbing: signed self-updates and logging"
+description = "Seventy3's shared app plumbing: signed self-updates, logging and the US band plan"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
