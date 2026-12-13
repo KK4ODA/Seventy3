@@ -4,6 +4,25 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [Unreleased]
+
+### Fixed
+
+- **Windows that didn't fit on a 13-inch laptop.** Settings now keeps its
+  tabs in view and scrolls the page when it's taller than the main window
+  (Headset TX, Audio). The main window, which opened at 1440x880 even on
+  a smaller screen, now shrinks to the screen and opens maximized there.
+  The Recordings, Audio Lab, profiles and tuning windows open no larger
+  than the screen, with their bottom on screen.
+- **Lite's Settings and other windows going behind the main window.**
+  They now stay in front of it while you're using Lite, like a dialog,
+  and go back to ordinary windows when you switch to another program.
+
+### Added
+
+- `seventy3 --settings [tab]` opens Settings at start, at a tab such as
+  `transmit`.
+
 ## [0.4.4] - 2026-12-13
 
 ### Changed

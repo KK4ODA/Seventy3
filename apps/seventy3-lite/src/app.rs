@@ -174,6 +174,8 @@ pub fn find_echo(sig: &[f32], rec: &[f32]) -> Option<(usize, f32, f32)> {
 }
 
 pub struct LiteApp {
+    /// The main window has been checked against the screen size.
+    fitted_to_screen: bool,
     settings: Settings,
     saved: Settings,
     last_save: Instant,
@@ -349,6 +351,7 @@ impl LiteApp {
             toasts.push((format!("Updated to Seventy3 Lite {}", env!("CARGO_PKG_VERSION")), Instant::now(), theme::OK));
         }
         LiteApp {
+            fitted_to_screen: false,
             saved: settings.clone(),
             cat_built: (settings.cat.clone(), settings.ptt.clone()),
             ptt_target,
@@ -1498,6 +1501,7 @@ pub fn save_png(path: &std::path::Path, image: &ColorImage) -> std::io::Result<(
 impl eframe::App for LiteApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        s73_ui::fit_main_window(&ctx, &mut self.fitted_to_screen);
         let status = self.audio.status();
         self.housekeeping(&ctx, &status);
         if self.settings.check_updates
