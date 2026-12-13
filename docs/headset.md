@@ -17,7 +17,7 @@ talk, and hear the band in the same headset.
    speakers when it isn't. It moves within a couple of seconds of plugging
    the headset in or out. Pick a device by name only to pin it there.
 2. **Turn on headset transmit.**
-   - Seventy3: click **Headset** at the start of the headset row, under
+   - Seventy3: click **Headset TX** at the start of the headset row, under
      the toolbar (the same switch as Settings > **Headset TX** > *Send the
      headset microphone to the radio*). From then on PTT keys the TS-480 with `TX1;`, so it takes
      its audio from the data port instead of the front-panel microphone.
@@ -46,7 +46,7 @@ talk, and hear the band in the same headset.
 
 ## Using it
 
-The headset row on the main window has everything for operating: **Headset**
+The headset row on the main window has everything for operating: **Headset TX**
 (on/off), **VOX**, the keyer buttons **F1** to **F4**, **↻ Repeat** and the
 TX meter, then **QSO rec**. In Lite the row is at the bottom of the window
 once transmit is on.

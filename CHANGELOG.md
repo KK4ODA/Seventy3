@@ -4,6 +4,15 @@ All notable changes to Seventy3 are listed here. The release workflow copies
 each version's section into its GitHub release and into the signed update
 manifest, so it is what the in-app "What's new" shows.
 
+## [0.4.4] - 2026-12-13
+
+### Changed
+
+- The **Headset** button on the headset row is now labelled **Headset TX**:
+  it switches what you transmit with (the headset microphone or the
+  radio's own), not where you hear the radio, which follows the headset
+  on its own.
+
 ## [0.4.3] - 2026-12-13
 
 ### Fixed
