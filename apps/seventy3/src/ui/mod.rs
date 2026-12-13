@@ -62,6 +62,11 @@ pub struct LaunchOptions {
     pub open_lab: bool,
     /// Open the tuning wizard at start.
     pub open_tune: bool,
+    /// Open Settings at this tab at start.
+    pub open_settings: Option<settings::Tab>,
+    /// The window size was given on the command line: keep it, even if it
+    /// is larger than the screen.
+    pub fixed_size: bool,
     /// Options to pass on when restarting after an update.
     pub passthrough_args: Vec<String>,
     /// This run was started by an update; say so.
@@ -154,6 +159,8 @@ pub struct App {
     vfo: VfoState,
     spots_ui: SpotsState,
     settings_ui: SettingsUi,
+    /// The main window has been checked against the screen size.
+    fitted_to_screen: bool,
     tune: TuneTracker,
     keyboard_ptt: bool,
     toolbar_fit: Fit,
@@ -474,7 +481,8 @@ impl App {
             pan: PanState::default(),
             vfo: VfoState::default(),
             spots_ui: SpotsState::default(),
-            settings_ui: SettingsUi::default(),
+            settings_ui: SettingsUi::opened_at(launch.open_settings),
+            fitted_to_screen: launch.fixed_size,
             tune: TuneTracker::default(),
             keyboard_ptt: false,
             toolbar_fit: Fit::new(tb::LEVELS),
@@ -2080,6 +2088,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        s73_ui::fit_main_window(&ctx, &mut self.fitted_to_screen);
         let rig = self.rig.state();
         let data_mode = matches!(rig.mode, Some(Mode::Fsk | Mode::FskR));
         if data_mode != self.data_mode {
