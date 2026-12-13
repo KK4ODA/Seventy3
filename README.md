@@ -71,6 +71,12 @@ in each version is in the [changelog](CHANGELOG.md).
   Click either one to tune to the spot, mode included.
 - **Band plan strip** above the spectrum, showing where each US licence
   class may operate.
+- **Stays inside your privileges.** Set your licence class (Settings >
+  Display) and Seventy3 won't key the rig (PTT, VOX, the voice keyer or a
+  tune) where your class may not transmit the rig's mode, counting the whole
+  signal, split and XIT. Tune out of your privileges while transmitting and
+  it unkeys. POTA spots you can't answer are faded, with the frequency
+  struck through in red. Lite has the same check (Settings > Transmit).
 - **Transmit from the app.** Hold Space or click PTT; Esc always unkeys. A
   transmit timeout (3 minutes by default) unkeys a stuck PTT, and quitting or
   crashing sends `RX;` before the port closes. While transmitting, the

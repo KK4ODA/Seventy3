@@ -277,7 +277,9 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
     visible.sort_by_key(|s| s.freq_hz);
     for s in visible {
         let x = x_of(s.freq_hz as f64 - dial);
-        let color = spot_color(s.mode_group());
+        // Spots you can't answer are faded, with a red outline.
+        let outside = s.outside(input.licence_class).is_some();
+        let color = if outside { spot_color(s.mode_group()).gamma_multiply(0.5) } else { spot_color(s.mode_group()) };
         let tuned = (s.freq_hz as f64 - dial).abs() < 300.0;
         let galley = painter.layout_no_wrap(
             s.activator.clone(),
@@ -306,7 +308,7 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
             label,
             CornerRadius::same(3),
             fill,
-            Stroke::new(if hovered { 1.5 } else { 1.0 }, color),
+            Stroke::new(if hovered { 1.5 } else { 1.0 }, if outside { theme::TX } else { color }),
             StrokeKind::Inside,
         );
         painter.galley(pos2(label.left() + 5.0, label.center().y - galley.size().y / 2.0), galley, color);
@@ -374,7 +376,8 @@ pub fn show(ui: &mut Ui, input: &PanInput, state: &mut PanState) -> Vec<PanActio
     let resp = if let Some((class, seg, hz)) = plan_hover.filter(|_| hovered_spot.is_none()) {
         resp.on_hover_ui_at_pointer(|ui| band_plan_tooltip(ui, class, seg, hz, input.licence_class))
     } else if let Some(s) = hovered_spot {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui_at_pointer(|ui| spot_tooltip(ui, s, now))
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_ui_at_pointer(|ui| spot_tooltip(ui, s, now, input.licence_class))
     } else {
         resp
     };
@@ -467,7 +470,7 @@ pub fn click_target(rf: f64, mode: Option<Mode>, passband: Option<Passband>, tun
     ((dial / snap).round() * snap).max(0.0) as u64
 }
 
-fn spot_tooltip(ui: &mut Ui, s: &Spot, now: i64) {
+fn spot_tooltip(ui: &mut Ui, s: &Spot, now: i64, licence: Option<LicenceClass>) {
     ui.set_max_width(320.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(&s.activator).strong().color(spot_color(s.mode_group())));
@@ -487,6 +490,9 @@ fn spot_tooltip(ui: &mut Ui, s: &Spot, now: i64) {
             .small()
             .color(theme::TEXT_DIM),
     );
+    if let Some(why) = s.outside(licence) {
+        ui.label(egui::RichText::new(format!("You can't answer this one: {why}")).color(theme::TX));
+    }
     ui.label(egui::RichText::new("Click to tune").small().color(theme::TEXT_FAINT));
 }
 

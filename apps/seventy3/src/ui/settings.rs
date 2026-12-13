@@ -422,7 +422,9 @@ fn display_tab(ui: &mut Ui, s: &mut Settings) {
         ui,
         "The band plan shows Extra, Advanced, General and Technician privileges (FCC Part 97, as of \
          February 2026): red CW and data, green phone, grey CW only, blue 60 m, yellow SSB. Your class is \
-         highlighted; point at a segment for details.",
+         highlighted; point at a segment for details. With your licence set, Seventy3 won't key the rig \
+         (PTT, VOX, the voice keyer or a tune) outside your privileges, and POTA spots you can't answer \
+         are faded with their frequency struck through in red.",
     );
 }
 

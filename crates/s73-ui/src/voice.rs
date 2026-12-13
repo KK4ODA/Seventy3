@@ -56,7 +56,7 @@ impl Default for VoiceSettings {
 }
 
 /// What the radio is doing, as the app knows it.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RadioView {
     /// The radio is there and can be keyed.
     pub connected: bool,
@@ -67,6 +67,9 @@ pub struct RadioView {
     pub busy: bool,
     /// The transmit timeout unkeyed the radio.
     pub timed_out: bool,
+    /// Why transmitting isn't allowed here (outside your licence
+    /// privileges), if it isn't: no PTT, VOX or keyer until it is.
+    pub blocked: Option<String>,
 }
 
 pub fn keyer_dir() -> PathBuf {
@@ -113,6 +116,8 @@ pub struct Voice {
     /// Something to tell the user (and its colour).
     pub notice: Option<(String, Color32)>,
     status: TxStatus,
+    /// `RadioView::blocked` as of the last frame.
+    blocked: Option<String>,
 }
 
 impl Voice {
@@ -141,6 +146,7 @@ impl Voice {
             default_monitor: String::new(),
             notice: None,
             status: TxStatus::default(),
+            blocked: None,
         }
     }
 
@@ -173,6 +179,10 @@ impl Voice {
     pub fn ptt(&mut self, on: bool) {
         if on {
             self.stop_keyer();
+            if let Some(why) = &self.blocked {
+                self.notice = Some((format!("Not transmitting: {why}"), theme::TX));
+                return;
+            }
         }
         self.requested = on;
         self.engine.set_keyed(on);
@@ -229,6 +239,10 @@ impl Voice {
             self.notice = Some(("The radio isn't ready to transmit".into(), theme::WARN));
             return;
         }
+        if let Some(why) = &radio.blocked {
+            self.notice = Some((format!("Not transmitting: {why}"), theme::TX));
+            return;
+        }
         let Some(msg) = self.messages[i].clone() else {
             self.notice = Some((format!("Record message F{} first (transmit settings)", i + 1), theme::WARN));
             return;
@@ -253,6 +267,20 @@ impl Voice {
             self.built = want;
         }
         self.status = self.engine.status();
+        self.blocked = radio.blocked.clone();
+        if let Some(why) = &radio.blocked {
+            // Tuned outside your privileges: stop whatever was keying.
+            let keying = matches!(self.keyer, Keyer::Playing { .. }) || self.requested || self.vox_keyed();
+            if keying || self.keyer_busy() {
+                self.notice = Some((format!("Unkeyed: {why}"), theme::TX));
+            }
+            self.stop_keyer();
+            if self.requested {
+                self.requested = false;
+                self.engine.set_keyed(false);
+                (self.ptt)(false);
+            }
+        }
         if radio.timed_out && (self.keyer_busy() || s.tx.vox) {
             self.stop_keyer();
             if s.tx.vox {
@@ -299,7 +327,13 @@ impl Voice {
             Keyer::Idle => {}
         }
         let playing = matches!(self.keyer, Keyer::Playing { .. });
-        let armed = s.tx.enabled && s.tx.vox && radio.connected && !radio.busy && !playing && !radio.timed_out;
+        let armed = s.tx.enabled
+            && s.tx.vox
+            && radio.connected
+            && !radio.busy
+            && !playing
+            && !radio.timed_out
+            && radio.blocked.is_none();
         self.engine.set_vox_armed(armed);
         if !armed && self.vox_on.swap(false, Ordering::Relaxed) && !self.requested {
             (self.ptt)(false);

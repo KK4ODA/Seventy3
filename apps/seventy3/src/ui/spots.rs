@@ -7,6 +7,7 @@ use egui_extras::{Column, TableBuilder};
 
 use super::panadapter::spot_color;
 use super::theme;
+use crate::bandplan::LicenceClass;
 use crate::config::PotaSettings;
 use crate::pota::{FeedState, ModeGroup, Spot};
 
@@ -54,6 +55,7 @@ pub fn show(
     settings: &mut PotaSettings,
     state: &mut SpotsState,
     dial_hz: u64,
+    licence: Option<LicenceClass>,
     on_refresh: impl FnOnce(),
 ) -> Option<u64> {
     let mut clicked = None;
@@ -151,14 +153,16 @@ pub fn show(
                 let s = rows[row.index()];
                 let tuned = (s.freq_hz as i64 - dial_hz as i64).abs() < 300;
                 row.set_selected(tuned);
+                let outside = s.outside(licence);
                 let color = spot_color(s.mode_group());
-                let dim = if s.is_qrt() { 0.45 } else { 1.0 };
+                let dim = if s.is_qrt() || outside.is_some() { 0.45 } else { 1.0 };
                 row.col(|ui| {
-                    ui.label(
-                        RichText::new(format!("{:.1}", s.freq_hz as f64 / 1000.0))
-                            .monospace()
-                            .color(theme::TEXT.gamma_multiply(dim)),
-                    );
+                    let khz = RichText::new(format!("{:.1}", s.freq_hz as f64 / 1000.0)).monospace();
+                    ui.label(if outside.is_some() {
+                        khz.color(theme::TX).strikethrough()
+                    } else {
+                        khz.color(theme::TEXT.gamma_multiply(dim))
+                    });
                 });
                 row.col(|ui| {
                     ui.vertical(|ui| {
@@ -181,11 +185,14 @@ pub fn show(
                     ui.label(RichText::new(age(s.age_secs(now))).small().color(theme::TEXT_DIM));
                 });
                 let resp = row.response().on_hover_cursor(egui::CursorIcon::PointingHand);
-                let resp = if s.comments.is_empty() {
-                    resp
-                } else {
-                    resp.on_hover_text(format!("“{}” — {}", s.comments, s.spotter))
-                };
+                let mut hover = Vec::new();
+                if let Some(why) = &outside {
+                    hover.push(format!("You can't answer this one: {why}"));
+                }
+                if !s.comments.is_empty() {
+                    hover.push(format!("“{}” — {}", s.comments, s.spotter));
+                }
+                let resp = if hover.is_empty() { resp } else { resp.on_hover_text(hover.join("\n\n")) };
                 if resp.clicked() {
                     clicked = Some(s.id);
                 }
@@ -232,7 +239,7 @@ mod tests {
                 ..RawInput::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                if let Some(id) = show(ui, &feed, &mut settings, &mut state, 14_200_000, || {}) {
+                if let Some(id) = show(ui, &feed, &mut settings, &mut state, 14_200_000, None, || {}) {
                     clicked = Some(id);
                 }
             });

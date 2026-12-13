@@ -6,6 +6,26 @@ manifest, so it is what the in-app "What's new" shows.
 
 ## [Unreleased]
 
+### Added
+
+- **Seventy3 and Lite won't transmit outside your licence privileges.**
+  With your US licence class set (Seventy3: Settings > Display; Lite:
+  Settings > Transmit), PTT, Space, VOX, the voice keyer and a tune are
+  refused wherever your class may not send the radio's mode, and the PTT
+  area says *Outside General privileges* (point at it for the reason and
+  where on the band you can go). The whole signal has to fit: SSB takes
+  2.8 kHz on its side of the dial, so a General on 40 m LSB can't key at
+  7.176. Seventy3 also follows split and XIT, and unkeys if you tune out of
+  your privileges while transmitting. The rig's own microphone PTT can't be
+  stopped from the computer.
+- **POTA spots you can't answer are marked**: faded, with the frequency
+  struck through in red in the list and a red outline on the panadapter;
+  the tooltip says why.
+- The band plan now covers 2200 m and 630 m and the VHF, UHF and microwave
+  bands to 24 GHz, for Lite on any radio.
+- `seventy3 --settings [tab]` opens Settings at start, at a tab such as
+  `transmit`.
+
 ### Fixed
 
 - **Windows that didn't fit on a 13-inch laptop.** Settings now keeps its
@@ -17,11 +37,6 @@ manifest, so it is what the in-app "What's new" shows.
 - **Lite's Settings and other windows going behind the main window.**
   They now stay in front of it while you're using Lite, like a dialog,
   and go back to ordinary windows when you switch to another program.
-
-### Added
-
-- `seventy3 --settings [tab]` opens Settings at start, at a tab such as
-  `transmit`.
 
 ## [0.4.4] - 2026-12-13
 

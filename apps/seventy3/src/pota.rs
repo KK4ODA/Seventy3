@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bandplan::{self, Emission, LicenceClass, Signal};
 use crate::bands::{Band, band_for};
 use crate::rig::Notify;
 use crate::rig::protocol::Mode;
@@ -77,6 +78,22 @@ impl Spot {
 
     pub fn band(&self) -> Option<&'static Band> {
         band_for(self.freq_hz)
+    }
+
+    /// What answering this spot puts on the air, if its mode says.
+    pub fn emission(&self) -> Option<Emission> {
+        match self.mode_group() {
+            ModeGroup::Data if self.rig_mode() != Some(Mode::Fsk) => Some(Emission::Data),
+            _ => self.rig_mode().map(crate::rig::emission_of),
+        }
+    }
+
+    /// Why `licence` doesn't let you answer this spot, if it doesn't. A
+    /// spot in a mode Seventy3 doesn't know is given the benefit of the
+    /// doubt.
+    pub fn outside(&self, licence: Option<LicenceClass>) -> Option<String> {
+        let (class, emission) = (licence?, self.emission()?);
+        bandplan::check(class, Signal::at(self.freq_hz, emission)).err()
     }
 
     /// The activator has signed off (by convention, "QRT" in the comments).
@@ -352,6 +369,36 @@ mod tests {
         assert_eq!(s.rig_mode(), Some(Mode::Usb));
         assert_eq!(s.band().unwrap().name, "20");
         assert_eq!(s.time_unix, parse_utc("2026-11-22T18:20:41").unwrap());
+    }
+
+    #[test]
+    fn spots_outside_your_privileges() {
+        let spot = |khz: u64, mode: &str| Spot {
+            id: 1,
+            activator: "K4TEST".into(),
+            freq_hz: khz * 1000,
+            mode: mode.into(),
+            reference: String::new(),
+            park_name: String::new(),
+            location: String::new(),
+            spotter: String::new(),
+            comments: String::new(),
+            time_unix: 0,
+        };
+        let g = Some(LicenceClass::General);
+        assert!(spot(14_285, "SSB").outside(g).is_none());
+        assert!(spot(14_200, "SSB").outside(g).is_some());
+        assert!(spot(14_200, "SSB").outside(Some(LicenceClass::Extra)).is_none());
+        assert!(spot(14_200, "SSB").outside(None).is_none(), "no licence, nothing marked");
+        // SSB on 40 m is LSB: 7.176 puts the voice below 7.175.
+        assert!(spot(7_176, "SSB").outside(g).is_some());
+        assert!(spot(7_190, "SSB").outside(g).is_none());
+        assert!(spot(14_010, "CW").outside(g).is_some());
+        assert!(spot(14_030, "CW").outside(g).is_none());
+        assert!(spot(14_074, "FT8").outside(g).is_none());
+        assert!(spot(14_074, "FT8").outside(Some(LicenceClass::Technician)).is_some());
+        assert!(spot(14_230, "FT8").outside(g).is_some(), "no data in the phone segment");
+        assert!(spot(14_200, "SSTV?").outside(g).is_none(), "unknown mode: not judged");
     }
 
     #[test]
