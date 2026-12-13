@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use seventy3::config::Settings;
+use seventy3::ui::settings::Tab;
 use seventy3::ui::{App, LaunchOptions};
 
 const HELP: &str = "\
@@ -16,6 +17,8 @@ Usage: seventy3 [options]
   --profiles             Open the NR profiles at start
   --lab                  Open the newest recording in the Audio Lab
   --tune                 Open the noise reduction tuning wizard
+  --settings [tab]       Open Settings at start, at a tab: rig, receiver, display,
+                         tuning, audio, transmit or about
   --opengl               Use the OpenGL renderer instead of Direct3D/Vulkan/Metal
   --help                 Show this help
 
@@ -25,14 +28,15 @@ Developer options:
   --freq <Hz>            Demo rig's starting frequency
   --demo-qsy <Hz>        Retune the demo rig by this much halfway to the screenshot
   --zoom <0-6>           Starting zoom level
-  --size <W>x<H>         Window size in points (at least 980x600)
+  --size <W>x<H>         Window size in points (at least 980x540); kept even if
+                         larger than the screen
 ";
 
 fn main() -> eframe::Result {
     let mut launch = LaunchOptions { screenshot_after: Duration::from_secs(6), ..LaunchOptions::default() };
     let mut opengl = std::env::var_os("SEVENTY3_OPENGL").is_some();
     let mut size = [1440.0f32, 880.0];
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--demo" => {
@@ -47,6 +51,10 @@ fn main() -> eframe::Result {
             "--library" => launch.open_library = true,
             "--profiles" => launch.open_profiles = true,
             "--tune" => launch.open_tune = true,
+            "--settings" => {
+                let tab = args.next_if(|t| Tab::from_name(t).is_some());
+                launch.open_settings = Some(tab.and_then(|t| Tab::from_name(&t)).unwrap_or_default());
+            }
             "--lab" => {
                 launch.open_library = true;
                 launch.open_lab = true;
@@ -63,7 +71,10 @@ fn main() -> eframe::Result {
             "--size" => {
                 let v = args.next().unwrap_or_default();
                 match v.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])) {
-                    Some(s) => size = s,
+                    Some(s) => {
+                        size = s;
+                        launch.fixed_size = true;
+                    }
                     None => eprintln!("--size takes WxH, such as 1280x800"),
                 }
             }
@@ -92,7 +103,7 @@ fn main() -> eframe::Result {
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/seventy3-256.png"))
                     .unwrap_or_default(),
             )
-            .with_min_inner_size([980.0, 600.0]),
+            .with_min_inner_size([980.0, 540.0]),
         renderer: if opengl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };

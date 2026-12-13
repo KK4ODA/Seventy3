@@ -23,6 +23,29 @@ pub enum Tab {
     About,
 }
 
+impl SettingsUi {
+    /// Closed, or open at `tab`.
+    pub fn opened_at(tab: Option<Tab>) -> SettingsUi {
+        SettingsUi { open: tab.is_some(), tab: tab.unwrap_or_default(), ..SettingsUi::default() }
+    }
+}
+
+impl Tab {
+    /// The tab for a `--settings` name such as "transmit".
+    pub fn from_name(name: &str) -> Option<Tab> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "rig" | "cat" => Tab::Rig,
+            "receiver" | "if" => Tab::Receiver,
+            "display" => Tab::Display,
+            "tuning" => Tab::Tuning,
+            "audio" => Tab::Audio,
+            "transmit" | "tx" | "headset" => Tab::Transmit,
+            "about" => Tab::About,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct SettingsUi {
     pub open: bool,
@@ -72,6 +95,8 @@ pub fn show(
     voice: &mut s73_ui::voice::Voice,
 ) {
     let mut open = ui_state.open;
+    // Room for the page below the title bar and the row of tabs.
+    let max_page_h = (s73_ui::window_max_height(ctx) - 84.0).max(160.0);
     egui::Window::new("Settings").open(&mut open).resizable(false).collapsible(false).default_width(460.0).show(
         ctx,
         |ui| {
@@ -89,15 +114,21 @@ pub fn show(
                 }
             });
             ui.separator();
-            match ui_state.tab {
-                Tab::Rig => rig_tab(ui, ui_state, settings),
-                Tab::Receiver => receiver_tab(ui, settings, gains),
-                Tab::Display => display_tab(ui, settings),
-                Tab::Tuning => tuning_tab(ui, settings),
-                Tab::Audio => audio_tab(ui, ui_state, settings, audio),
-                Tab::Transmit => transmit_tab(ui, ui_state, settings, voice),
-                Tab::About => about_tab(ui, settings, updates),
-            }
+            // The tabs stay put and the page scrolls when it's taller than
+            // the main window (the Headset TX page is, on a 13" laptop).
+            egui::ScrollArea::vertical()
+                .max_height(max_page_h)
+                .min_scrolled_height(max_page_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| match ui_state.tab {
+                    Tab::Rig => rig_tab(ui, ui_state, settings),
+                    Tab::Receiver => receiver_tab(ui, settings, gains),
+                    Tab::Display => display_tab(ui, settings),
+                    Tab::Tuning => tuning_tab(ui, settings),
+                    Tab::Audio => audio_tab(ui, ui_state, settings, audio),
+                    Tab::Transmit => transmit_tab(ui, ui_state, settings, voice),
+                    Tab::About => about_tab(ui, settings, updates),
+                });
         },
     );
     ui_state.open = open;
@@ -743,15 +774,13 @@ fn transmit_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, voice: &mut 
         st.refresh_devices();
     }
     st.poll_devices();
-    egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
-        voice.settings_ui(
-            ui,
-            &mut s.voice,
-            st.devices.as_ref(),
-            "PTT then keys the TS-480 with TX1; so it takes its audio from the data port (the DigiRig), not the \
-             front-panel mic. Set the rig's data (ACC2) input level menu and the level here so the ALC barely moves on peaks. Space or PTT to talk, or VOX; Esc always stops.",
-        );
-    });
+    voice.settings_ui(
+        ui,
+        &mut s.voice,
+        st.devices.as_ref(),
+        "PTT then keys the TS-480 with TX1; so it takes its audio from the data port (the DigiRig), not the \
+         front-panel mic. Set the rig's data (ACC2) input level menu and the level here so the ALC barely moves on peaks. Space or PTT to talk, or VOX; Esc always stops.",
+    );
 }
 
 fn about_tab(ui: &mut Ui, s: &mut Settings, u: &mut UpdatesView<'_>) {
