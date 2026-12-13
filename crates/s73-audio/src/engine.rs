@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, InterfaceType, Sample, SampleFormat, SizedSample};
+use cpal::{DeviceType, FromSample, InterfaceType, Sample, SampleFormat, SizedSample};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,7 @@ use s73_eval::writer::{Ended, StreamSpec, StreamWriter};
 use crate::pipeline::{
     DeviceFormat, Pipeline, PlayRequest, PlayStatus, Player, PrerollRequest, RecResult, RecStatus, RecordRequest,
 };
+use crate::route::DeviceWatch;
 
 /// Recording settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,8 +72,9 @@ pub struct AudioSettings {
     pub enabled: bool,
     /// Input device name; empty picks the USB sound card (DigiRig).
     pub input_device: String,
-    /// Output device name; empty picks the system default (never a USB
-    /// sound card that could be the rig's TX audio).
+    /// Output device name; empty follows the headset: the headset while one
+    /// is connected, otherwise the system default (never the radio's sound
+    /// card, which could key the rig on VOX).
     pub output_device: String,
     /// 0..=1, applied on a square-law curve.
     pub volume: f32,
@@ -170,23 +172,34 @@ pub struct AudioStatus {
 }
 
 /// The sound cards on this computer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceList {
     pub inputs: Vec<DeviceInfo>,
     pub outputs: Vec<DeviceInfo>,
+    /// The system's default devices (Windows: Sound settings).
+    pub default_input: Option<String>,
+    pub default_output: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub name: String,
     pub usb: bool,
+    /// Headphones, a headset or earphones (by what Windows says the device
+    /// is, Bluetooth audio, or the name): the operator's, never the radio's.
+    pub headset: bool,
 }
 
 pub(crate) fn info(dev: &cpal::Device) -> Option<DeviceInfo> {
     let d = dev.description().ok()?;
     let name = d.name().to_string();
     let usb = d.interface_type() == InterfaceType::Usb || looks_usb(&name);
-    Some(DeviceInfo { name, usb })
+    let headset = matches!(
+        d.device_type(),
+        DeviceType::Headset | DeviceType::Headphones | DeviceType::Handset | DeviceType::Earpiece
+    ) || d.interface_type() == InterfaceType::Bluetooth
+        || crate::route::looks_like_headset(&name);
+    Some(DeviceInfo { name, usb, headset })
 }
 
 fn looks_usb(name: &str) -> bool {
@@ -205,12 +218,14 @@ pub fn list_devices() -> DeviceList {
     if let Ok(devs) = host.output_devices() {
         list.outputs = devs.filter_map(|d| info(&d)).collect();
     }
+    list.default_input = host.default_input_device().and_then(|d| info(&d)).map(|d| d.name);
+    list.default_output = host.default_output_device().and_then(|d| info(&d)).map(|d| d.name);
     list
 }
 
 /// Picks the input: the named device, or the most DigiRig-like USB sound
 /// card. Never falls back to a built-in microphone, which would feed the
-/// room back into the speakers.
+/// room back into the speakers, and never takes a headset for the radio.
 pub fn pick_input(wanted: &str, inputs: &[DeviceInfo]) -> Result<String, String> {
     if !wanted.is_empty() {
         return inputs
@@ -233,19 +248,28 @@ pub fn pick_input(wanted: &str, inputs: &[DeviceInfo]) -> Result<String, String>
         }
         s
     };
+    // The first of the best, so a second identical card doesn't win by
+    // being listed later.
     inputs
         .iter()
-        .filter(|d| d.usb)
+        .filter(|d| d.usb && !d.headset)
+        .rev()
         .max_by_key(|d| score(d))
         .filter(|d| score(d) > 0)
         .map(|d| d.name.clone())
         .ok_or_else(|| "No USB sound card found. Plug in the DigiRig, or pick the input in Settings > Audio".into())
 }
 
-/// Picks the output: the named device, or the system default unless that is
-/// a USB sound card (likely the rig's TX audio, which could key the rig on
-/// VOX), in which case the first non-USB output.
-pub fn pick_output(wanted: &str, default: Option<&str>, outputs: &[DeviceInfo]) -> Result<String, String> {
+/// Picks the output: the named device, or on Automatic the headset while one
+/// is connected, otherwise the system default; never the radio's sound card
+/// (`radio`: its endpoints), whose audio goes to the rig and could key it
+/// on VOX.
+pub fn pick_output(
+    wanted: &str,
+    default: Option<&str>,
+    outputs: &[DeviceInfo],
+    radio: &[&str],
+) -> Result<String, String> {
     if !wanted.is_empty() {
         return outputs
             .iter()
@@ -253,16 +277,32 @@ pub fn pick_output(wanted: &str, default: Option<&str>, outputs: &[DeviceInfo]) 
             .map(|d| d.name.clone())
             .ok_or_else(|| format!("Output \"{wanted}\" isn't connected"));
     }
-    if let Some(def) = default.and_then(|n| outputs.iter().find(|d| d.name == n))
-        && !def.usb
+    crate::route::pick_personal(default, outputs, radio)
+        .ok_or_else(|| "No speakers found apart from the radio's sound card. Pick an output in Settings > Audio".into())
+}
+
+/// The radio's sound card as seen from the receive side: the input in use,
+/// or the one Automatic would choose.
+fn radio_endpoints(settings: &AudioSettings, list: &DeviceList) -> Vec<String> {
+    let mut v = Vec::new();
+    if settings.input_device != NO_INPUT
+        && let Ok(n) = pick_input(&settings.input_device, &list.inputs)
     {
-        return Ok(def.name.clone());
+        v.push(n);
     }
-    outputs
-        .iter()
-        .find(|d| !d.usb)
-        .map(|d| d.name.clone())
-        .ok_or_else(|| "No speakers found apart from the USB sound card. Pick an output in Settings > Audio".into())
+    if let Ok(n) = pick_input("", &list.inputs)
+        && !v.contains(&n)
+    {
+        v.push(n);
+    }
+    v
+}
+
+/// Where the receive audio should play, from a device list.
+fn wanted_output(settings: &AudioSettings, list: &DeviceList) -> Result<String, String> {
+    let radio = radio_endpoints(settings, list);
+    let radio: Vec<&str> = radio.iter().map(String::as_str).collect();
+    pick_output(&settings.output_device, list.default_output.as_deref(), &list.outputs, &radio)
 }
 
 /// Volume control position to gain.
@@ -482,11 +522,28 @@ struct Streams {
     in_channels: u16,
     in_format: String,
     out_rate: u32,
+    /// The input stopped (the radio's sound card unplugged): reopen all.
     failed: Arc<AtomicBool>,
+    /// The speakers stopped (a headset unplugged): move the output only.
+    out_failed: Arc<AtomicBool>,
     underruns: Arc<AtomicU32>,
     out_peak: Arc<AtomicU32>,
     input: String,
     output: String,
+}
+
+impl Streams {
+    /// Moves the receive audio to other speakers, leaving the radio's side
+    /// (and any recording) running.
+    fn replace_output(&mut self, name: &str) -> Result<(), String> {
+        let o = open_output(&cpal::default_host(), name, &self.underruns, &self.out_peak)?;
+        self._output = o.stream;
+        self.out_prod = o.prod;
+        self.out_rate = o.rate;
+        self.out_failed = o.failed;
+        self.output = name.to_string();
+        Ok(())
+    }
 }
 
 /// Volume, mute and the output resampler.
@@ -546,6 +603,12 @@ struct AudioThread {
     stats_at: Instant,
     qso: Option<QsoLog>,
     tx_tap: Option<crate::tx::TxTap>,
+    /// Watches for headsets while the speakers are on Automatic.
+    watch: Option<DeviceWatch>,
+    seen_gen: u64,
+    /// After the speakers stopped: when to try again, and how often it has.
+    out_retry_at: Instant,
+    out_tries: u32,
 }
 
 /// Both sides of the contact in one file: the receive audio as heard, and
@@ -587,6 +650,10 @@ impl AudioThread {
             stats_at: Instant::now(),
             qso: None,
             tx_tap: None,
+            watch: None,
+            seen_gen: 0,
+            out_retry_at: Instant::now(),
+            out_tries: 0,
         }
     }
 
@@ -651,6 +718,7 @@ impl AudioThread {
                 self.close(Some("A sound card stopped (unplugged?). Retrying...".into()));
                 self.retry_at = Instant::now() + Duration::from_secs(2);
             }
+            self.follow_output();
             if self.settings.enabled && self.streams.is_none() && Instant::now() >= self.retry_at {
                 self.open();
             }
@@ -674,6 +742,61 @@ impl AudioThread {
         if reopen {
             self.close(None);
             self.retry_at = Instant::now();
+        }
+    }
+
+    /// Keeps the receive audio on the right speakers: when they stop (a
+    /// headset unplugged), or on Automatic when a headset is plugged in or
+    /// the system default changes. Only the output moves.
+    fn follow_output(&mut self) {
+        let watch = self.settings.enabled && self.settings.output_device.is_empty();
+        if watch != self.watch.is_some() {
+            self.watch = watch.then(DeviceWatch::start);
+        }
+        let Some(st) = self.streams.as_mut() else { return };
+        if st.out_failed.load(Ordering::Relaxed) {
+            if Instant::now() < self.out_retry_at {
+                return;
+            }
+            // The watcher may not have caught up yet: look now.
+            let list = list_devices();
+            match wanted_output(&self.settings, &list).and_then(|name| st.replace_output(&name).map(|()| name)) {
+                Ok(name) => {
+                    log::info!("audio: speakers stopped; now {name}");
+                    self.out = OutStage::new(st.out_rate);
+                    self.out_tries = 0;
+                }
+                Err(e) => {
+                    self.out_tries += 1;
+                    if self.out_tries >= 4 {
+                        self.out_tries = 0;
+                        log::warn!("audio: speakers: {e}");
+                        self.close(Some(e));
+                        self.retry_at = Instant::now() + Duration::from_secs(2);
+                    } else {
+                        self.out_retry_at = Instant::now() + Duration::from_millis(750);
+                    }
+                }
+            }
+            return;
+        }
+        let Some(w) = self.watch.as_ref() else { return };
+        let generation = w.generation();
+        if generation == self.seen_gen {
+            return;
+        }
+        self.seen_gen = generation;
+        let Some(list) = w.latest() else { return };
+        if let Ok(name) = wanted_output(&self.settings, &list)
+            && name != st.output
+        {
+            match st.replace_output(&name) {
+                Ok(()) => {
+                    log::info!("audio: speakers now {name}");
+                    self.out = OutStage::new(st.out_rate);
+                }
+                Err(e) => log::warn!("audio: couldn't move to {name}: {e}"),
+            }
         }
     }
 
@@ -864,8 +987,7 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
     let list = list_devices();
     let no_input = settings.input_device == NO_INPUT;
     let in_name = if no_input { NO_INPUT.to_string() } else { pick_input(&settings.input_device, &list.inputs)? };
-    let default_out = host.default_output_device().and_then(|d| info(&d)).map(|d| d.name);
-    let out_name = pick_output(&settings.output_device, default_out.as_deref(), &list.outputs)?;
+    let out_name = wanted_output(settings, &list)?;
     let in_dev = if no_input {
         None
     } else {
@@ -874,17 +996,13 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
                 .ok_or_else(|| format!("Input \"{in_name}\" not found; waiting for it"))?,
         )
     };
-    let out_dev = find_device(&host, &out_name, false)
-        .ok_or_else(|| format!("Output \"{out_name}\" not found; waiting for it"))?;
     let in_cfg = match &in_dev {
         Some(d) => Some(d.default_input_config().map_err(|e| format!("{in_name}: {e}"))?),
         None => None,
     };
-    let out_cfg = out_dev.default_output_config().map_err(|e| format!("{out_name}: {e}"))?;
     let in_rate = in_cfg.as_ref().map_or(RATE, |c| c.sample_rate());
     let in_channels = in_cfg.as_ref().map_or(1, |c| c.channels());
     let in_format = in_cfg.as_ref().map_or("none".to_string(), |c| c.sample_format().to_string());
-    let out_rate = out_cfg.sample_rate();
 
     let failed = Arc::new(AtomicBool::new(false));
     let underruns = Arc::new(AtomicU32::new(0));
@@ -903,41 +1021,55 @@ fn open_streams(settings: &AudioSettings, audio_thread: std::thread::Thread) -> 
         }
         _ => (None, None),
     };
-    let prime = (OUT_TARGET_S * 0.5 * f64::from(out_rate)) as usize;
-    let make_output = |sc: cpal::StreamConfig| {
-        let (prod, cons) = HeapRb::<f32>::new(out_rate as usize / 2).split();
-        build_output(
-            &out_dev,
-            &out_cfg,
-            sc,
-            cons,
-            prime,
-            Arc::clone(&failed),
-            Arc::clone(&underruns),
-            Arc::clone(&out_peak),
-        )
-        .map(|s| (s, prod))
-    };
-    let (output, out_prod) = with_fallback(&out_cfg, make_output).map_err(|e| format!("{out_name}: {e}"))?;
+    let out = open_output(&host, &out_name, &underruns, &out_peak)?;
     if let Some(i) = &input {
         i.play().map_err(|e| format!("{in_name}: {e}"))?;
     }
-    output.play().map_err(|e| format!("{out_name}: {e}"))?;
     Ok(Streams {
         _input: input,
-        _output: output,
+        _output: out.stream,
         in_cons,
-        out_prod,
+        out_prod: out.prod,
         in_rate,
         in_channels,
         in_format,
-        out_rate,
+        out_rate: out.rate,
         failed,
+        out_failed: out.failed,
         underruns,
         out_peak,
         input: in_name,
         output: out_name,
     })
+}
+
+/// An open, playing output and the buffer that feeds it.
+struct OutSide {
+    stream: cpal::Stream,
+    prod: HeapProd<f32>,
+    rate: u32,
+    failed: Arc<AtomicBool>,
+}
+
+fn open_output(
+    host: &cpal::Host,
+    name: &str,
+    underruns: &Arc<AtomicU32>,
+    peak: &Arc<AtomicU32>,
+) -> Result<OutSide, String> {
+    let dev = find_device(host, name, false).ok_or_else(|| format!("Output \"{name}\" not found; waiting for it"))?;
+    let cfg = dev.default_output_config().map_err(|e| format!("{name}: {e}"))?;
+    let rate = cfg.sample_rate();
+    let failed = Arc::new(AtomicBool::new(false));
+    let prime = (OUT_TARGET_S * 0.5 * f64::from(rate)) as usize;
+    let make_output = |sc: cpal::StreamConfig| {
+        let (prod, cons) = HeapRb::<f32>::new(rate as usize / 2).split();
+        build_output(&dev, &cfg, sc, cons, prime, Arc::clone(&failed), Arc::clone(underruns), Arc::clone(peak))
+            .map(|s| (s, prod))
+    };
+    let (stream, prod) = with_fallback(&cfg, make_output).map_err(|e| format!("{name}: {e}"))?;
+    stream.play().map_err(|e| format!("{name}: {e}"))?;
+    Ok(OutSide { stream, prod, rate, failed })
 }
 
 /// The stream configuration to ask for. Windows' shared-mode default (about
@@ -1100,7 +1232,7 @@ mod tests {
     use super::*;
 
     fn dev(name: &str, usb: bool) -> DeviceInfo {
-        DeviceInfo { name: name.into(), usb }
+        DeviceInfo { name: name.into(), usb, headset: false }
     }
 
     #[test]
@@ -1133,17 +1265,51 @@ mod tests {
     }
 
     #[test]
+    fn a_usb_headset_is_never_the_radio() {
+        // Same chip and name as the DigiRig; Windows says it's a headset.
+        let mut headset = dev("Microphone (2- USB Audio Device)", true);
+        headset.headset = true;
+        for inputs in [
+            vec![headset.clone(), dev("Microphone (USB Audio Device)", true)],
+            vec![dev("Microphone (USB Audio Device)", true), headset.clone()],
+        ] {
+            assert_eq!(pick_input("", &inputs).unwrap(), "Microphone (USB Audio Device)");
+        }
+        assert!(pick_input("", &[headset]).is_err());
+    }
+
+    #[test]
     fn avoids_sending_audio_to_the_rig() {
         let outputs = [dev("Speakers (USB Audio Device)", true), dev("Speakers (Realtek(R) Audio)", false)];
+        let radio = ["Microphone (USB Audio Device)"];
         // The DigiRig is the Windows default: use the speakers instead.
         assert_eq!(
-            pick_output("", Some("Speakers (USB Audio Device)"), &outputs).unwrap(),
+            pick_output("", Some("Speakers (USB Audio Device)"), &outputs, &radio).unwrap(),
             "Speakers (Realtek(R) Audio)"
         );
-        assert_eq!(pick_output("", Some("Speakers (Realtek(R) Audio)"), &outputs).unwrap(), outputs[1].name);
-        assert!(pick_output("", None, &outputs[..1]).is_err());
+        assert_eq!(pick_output("", Some("Speakers (Realtek(R) Audio)"), &outputs, &radio).unwrap(), outputs[1].name);
+        assert!(pick_output("", None, &outputs[..1], &radio).is_err());
         // Asked for by name: allowed (USB headphones, say).
-        assert_eq!(pick_output("Speakers (USB Audio Device)", None, &outputs).unwrap(), outputs[0].name);
+        assert_eq!(pick_output("Speakers (USB Audio Device)", None, &outputs, &radio).unwrap(), outputs[0].name);
+    }
+
+    #[test]
+    fn the_receive_audio_follows_a_usb_headset() {
+        let mut list = DeviceList {
+            inputs: vec![dev("Microphone (USB Audio Device)", true)],
+            outputs: vec![dev("Speakers (Realtek(R) Audio)", false), dev("Speakers (USB Audio Device)", true)],
+            default_input: None,
+            default_output: Some("Speakers (Realtek(R) Audio)".into()),
+        };
+        let s = AudioSettings::default();
+        assert_eq!(wanted_output(&s, &list).unwrap(), "Speakers (Realtek(R) Audio)");
+        let mut headset = dev("Headphones (2- USB Audio Device)", true);
+        headset.headset = true;
+        list.outputs.push(headset);
+        assert_eq!(wanted_output(&s, &list).unwrap(), "Headphones (2- USB Audio Device)");
+        // Chosen by name: stays put.
+        let named = AudioSettings { output_device: "Speakers (Realtek(R) Audio)".into(), ..AudioSettings::default() };
+        assert_eq!(wanted_output(&named, &list).unwrap(), "Speakers (Realtek(R) Audio)");
     }
 
     /// Two sound cards 0.3 % apart: the control loop must hold the output

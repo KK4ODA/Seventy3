@@ -978,7 +978,7 @@ impl LiteApp {
         ui.add_space(6.0);
         ui.label(RichText::new("OUT").strong().color(theme::TEXT_DIM));
         let a = &mut self.settings.audio;
-        Self::device_combo(ui, "lite_out", &mut a.output_device, "Automatic (system speakers)", &outputs, None);
+        Self::device_combo(ui, "lite_out", &mut a.output_device, "Automatic (headset, else speakers)", &outputs, None);
         ui.horizontal(|ui| {
             ui.spacing_mut().slider_width = 150.0;
             ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume");

@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use serde::{Deserialize, Serialize};
@@ -33,8 +33,9 @@ use s73_dsp::chain::{BLOCK, RATE};
 use s73_dsp::txchain::{TxChain, TxDspSettings};
 
 use crate::engine::{
-    DeviceInfo, DriftControl, OUT_TARGET_S, build_input, build_output, find_device, info, list_devices,
+    DeviceInfo, DeviceList, DriftControl, OUT_TARGET_S, build_input, build_output, find_device, list_devices,
 };
+use crate::route::DeviceWatch;
 
 /// Transmit audio settings, saved with each app's settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,15 +43,16 @@ use crate::engine::{
 pub struct TxAudioSettings {
     /// Send the microphone to the radio.
     pub enabled: bool,
-    /// The microphone (the headset). Empty: the system's default input,
-    /// unless that is the radio's sound card.
+    /// The microphone. Empty follows the headset: its microphone while one
+    /// is connected, otherwise the system default (the laptop's), never
+    /// the radio's sound card.
     pub mic_device: String,
     /// The sound card that feeds the radio. Empty: the USB sound card
     /// (DigiRig and the like).
     pub rig_device: String,
     /// Where the monitor plays (normally the same headset as the receive
-    /// audio). Empty: the system's default output. Keyer previews play
-    /// here too.
+    /// audio). Empty follows the headset like the receive audio's
+    /// Automatic. Keyer previews play here too.
     pub monitor_device: String,
     /// How loud you hear yourself while transmitting, 0 (off) to 1.
     pub monitor_level: f32,
@@ -267,7 +269,8 @@ fn usb_card_score(d: &DeviceInfo) -> i32 {
 }
 
 /// The sound card that feeds the radio: the named one, or the most
-/// DigiRig-like USB output. Never a headset or the laptop's speakers.
+/// DigiRig-like USB output (the first of equals). Never a headset or the
+/// laptop's speakers.
 pub fn pick_rig_output(wanted: &str, outputs: &[DeviceInfo]) -> Result<String, String> {
     if !wanted.is_empty() {
         return outputs
@@ -278,7 +281,8 @@ pub fn pick_rig_output(wanted: &str, outputs: &[DeviceInfo]) -> Result<String, S
     }
     outputs
         .iter()
-        .filter(|d| d.usb)
+        .filter(|d| d.usb && !d.headset)
+        .rev()
         .max_by_key(|d| usb_card_score(d))
         .filter(|d| usb_card_score(d) > 0)
         .map(|d| d.name.clone())
@@ -287,9 +291,10 @@ pub fn pick_rig_output(wanted: &str, outputs: &[DeviceInfo]) -> Result<String, S
         })
 }
 
-/// The microphone: the named one, or the system default unless that looks
-/// like the radio's sound card (which would send the radio's own audio back).
-pub fn pick_mic(wanted: &str, default: Option<&DeviceInfo>, inputs: &[DeviceInfo]) -> Result<String, String> {
+/// The microphone: the named one, or on Automatic the headset's while one
+/// is connected, otherwise the system default; never the radio's sound card
+/// (`radio`: its endpoints), which would send the radio's own audio back.
+pub fn pick_mic(wanted: &str, default: Option<&str>, inputs: &[DeviceInfo], radio: &[&str]) -> Result<String, String> {
     if !wanted.is_empty() {
         return inputs
             .iter()
@@ -297,10 +302,29 @@ pub fn pick_mic(wanted: &str, default: Option<&DeviceInfo>, inputs: &[DeviceInfo
             .map(|d| d.name.clone())
             .ok_or_else(|| format!("Microphone \"{wanted}\" isn't connected"));
     }
-    match default {
-        Some(d) if usb_card_score(d) < 2 => Ok(d.name.clone()),
-        _ => Err("Pick the headset microphone in the transmit settings".into()),
+    crate::route::pick_personal(default, inputs, radio)
+        .ok_or_else(|| "No microphone found apart from the radio's. Pick one in the transmit settings".into())
+}
+
+/// The devices the transmit audio should use, from one device list:
+/// (microphone, radio, monitor). The monitor is None when it would be the
+/// radio's sound card or there is nowhere to play it.
+fn wanted_devices(s: &TxAudioSettings, list: &DeviceList) -> Result<(String, String, Option<String>), String> {
+    let rig = pick_rig_output(&s.rig_device, &list.outputs)?;
+    // The rig's card, and anything Automatic would take for it.
+    let mut radio = vec![rig.clone()];
+    if let Ok(auto) = pick_rig_output("", &list.outputs) {
+        radio.push(auto);
     }
+    let radio: Vec<&str> = radio.iter().map(String::as_str).collect();
+    let mic = pick_mic(&s.mic_device, list.default_input.as_deref(), &list.inputs, &radio)?;
+    let monitor = if s.monitor_device.is_empty() {
+        crate::route::pick_personal(list.default_output.as_deref(), &list.outputs, &radio)
+    } else {
+        Some(s.monitor_device.clone())
+    }
+    .filter(|m| *m != rig);
+    Ok((mic, rig, monitor))
 }
 
 /// Keyer messages: `msg1.wav` to `msg4.wav` in the keyer folder.
@@ -416,9 +440,7 @@ fn open_output(host: &cpal::Host, name: &str, failed: &Arc<AtomicBool>) -> Resul
 fn open_streams(s: &TxAudioSettings, wake: std::thread::Thread) -> Result<Streams, String> {
     let host = cpal::default_host();
     let list = list_devices();
-    let default_in = host.default_input_device().and_then(|d| info(&d));
-    let mic_name = pick_mic(&s.mic_device, default_in.as_ref(), &list.inputs)?;
-    let rig_name = pick_rig_output(&s.rig_device, &list.outputs)?;
+    let (mic_name, rig_name, monitor_name) = wanted_devices(s, &list)?;
     let failed = Arc::new(AtomicBool::new(false));
 
     let mic_dev = find_device(&host, &mic_name, true)
@@ -433,21 +455,13 @@ fn open_streams(s: &TxAudioSettings, wake: std::thread::Thread) -> Result<Stream
     let (mic, mic_cons) = crate::engine::with_fallback(&mic_cfg, make_mic).map_err(|e| format!("{mic_name}: {e}"))?;
 
     let rig = open_output(&host, &rig_name, &failed)?;
-    let monitor = {
-        let default_out = host.default_output_device().and_then(|d| info(&d)).map(|d| d.name);
-        let name = if s.monitor_device.is_empty() { default_out.unwrap_or_default() } else { s.monitor_device.clone() };
-        if name.is_empty() || name == rig_name {
+    let monitor = monitor_name.and_then(|name| match open_output(&host, &name, &failed) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("tx monitor: {e}");
             None
-        } else {
-            match open_output(&host, &name, &failed) {
-                Ok(m) => Some(m),
-                Err(e) => {
-                    log::warn!("tx monitor: {e}");
-                    None
-                }
-            }
         }
-    };
+    });
     mic.play().map_err(|e| format!("{mic_name}: {e}"))?;
     Ok(Streams { _mic: mic, mic_cons, mic_rate, mic_channels, rig, monitor, failed, mic_name })
 }
@@ -481,6 +495,11 @@ struct TxThread {
     reduction_db: f32,
     vox_speech: bool,
     stats_at: Instant,
+    /// Watches for headsets while the microphone or monitor is on Automatic.
+    watch: Option<DeviceWatch>,
+    seen_gen: u64,
+    /// A device change seen while busy, to act on once idle.
+    move_pending: bool,
 }
 
 impl TxThread {
@@ -507,6 +526,9 @@ impl TxThread {
             reduction_db: 0.0,
             vox_speech: false,
             stats_at: Instant::now(),
+            watch: None,
+            seen_gen: 0,
+            move_pending: false,
         }
     }
 
@@ -543,6 +565,7 @@ impl TxThread {
                 self.close(Some("A sound card stopped (unplugged?). Retrying...".into()));
                 self.retry_at = Instant::now() + Duration::from_secs(2);
             }
+            self.follow_devices();
             if self.settings.enabled && self.streams.is_none() && Instant::now() >= self.retry_at {
                 self.open();
             }
@@ -552,6 +575,47 @@ impl TxThread {
             } else {
                 std::thread::park_timeout(Duration::from_millis(250));
             }
+        }
+    }
+
+    /// On Automatic, moves to the headset when one is plugged in (and back
+    /// when it is unplugged and its devices are still listed). Never while
+    /// on the air, playing or recording a message: it waits for the end.
+    fn follow_devices(&mut self) {
+        let watch =
+            self.settings.enabled && (self.settings.mic_device.is_empty() || self.settings.monitor_device.is_empty());
+        if watch != self.watch.is_some() {
+            self.watch = watch.then(DeviceWatch::start);
+        }
+        let Some(w) = self.watch.as_ref() else { return };
+        let generation = w.generation();
+        if generation != self.seen_gen {
+            self.seen_gen = generation;
+            self.move_pending = true;
+        }
+        if !self.move_pending {
+            return;
+        }
+        let Some(st) = self.streams.as_ref() else {
+            self.move_pending = false;
+            return;
+        };
+        let busy = self.shared.keyed.load(Ordering::Relaxed)
+            || self.vox_reported
+            || self.playing.is_some()
+            || self.preview.is_some()
+            || self.take.is_some();
+        if busy {
+            return;
+        }
+        self.move_pending = false;
+        let Some(list) = w.latest() else { return };
+        let Ok((mic, rig, monitor)) = wanted_devices(&self.settings, &list) else { return };
+        let now = (st.mic_name.as_str(), st.rig.name.as_str(), st.monitor.as_ref().map(|m| m.name.as_str()));
+        if (mic.as_str(), rig.as_str(), monitor.as_deref()) != now {
+            log::info!("tx audio: devices changed; now {mic}, monitor {}", monitor.as_deref().unwrap_or("none"));
+            self.close(None);
+            self.retry_at = Instant::now();
         }
     }
 
@@ -735,7 +799,7 @@ mod tests {
     use super::*;
 
     fn dev(name: &str, usb: bool) -> DeviceInfo {
-        DeviceInfo { name: name.into(), usb }
+        DeviceInfo { name: name.into(), usb, headset: crate::route::looks_like_headset(name) }
     }
 
     #[test]
@@ -753,10 +817,41 @@ mod tests {
     #[test]
     fn mic_is_never_the_radios_sound_card() {
         let ins = [dev("Headset Microphone (USB Headset)", true), dev("Microphone (USB Audio Device)", true)];
-        assert_eq!(pick_mic("", Some(&ins[0]), &ins).unwrap(), ins[0].name);
-        assert!(pick_mic("", Some(&ins[1]), &ins).is_err());
-        assert!(pick_mic("", None, &ins).is_err());
-        assert_eq!(pick_mic("Microphone (USB Audio Device)", None, &ins).unwrap(), ins[1].name);
+        let radio = ["Speakers (USB Audio Device)"];
+        assert_eq!(pick_mic("", Some(&ins[0].name), &ins, &radio).unwrap(), ins[0].name);
+        // Windows' default is the DigiRig: the headset all the same.
+        assert_eq!(pick_mic("", Some(&ins[1].name), &ins, &radio).unwrap(), ins[0].name);
+        assert_eq!(pick_mic("", None, &ins, &radio).unwrap(), ins[0].name);
+        assert!(pick_mic("", Some(&ins[1].name), &ins[1..], &radio).is_err());
+        assert_eq!(pick_mic("Microphone (USB Audio Device)", None, &ins, &radio).unwrap(), ins[1].name);
+    }
+
+    #[test]
+    fn headset_plugged_in_and_out() {
+        let laptop_out = dev("Speakers (Realtek(R) Audio)", false);
+        let laptop_mic = dev("Microphone Array (Realtek(R) Audio)", false);
+        let mut list = DeviceList {
+            inputs: vec![laptop_mic.clone(), dev("Microphone (USB Audio Device)", true)],
+            outputs: vec![laptop_out.clone(), dev("Speakers (USB Audio Device)", true)],
+            default_input: Some(laptop_mic.name.clone()),
+            default_output: Some(laptop_out.name.clone()),
+        };
+        let s = TxAudioSettings::default();
+        let unplugged = wanted_devices(&s, &list).unwrap();
+        assert_eq!(
+            unplugged,
+            (laptop_mic.name.clone(), "Speakers (USB Audio Device)".into(), Some(laptop_out.name.clone()))
+        );
+        // A USB headset on the same chip as the DigiRig, which Windows knows
+        // is a headset; the defaults stay on the laptop.
+        let mut hs_mic = dev("Microphone (2- USB Audio Device)", true);
+        let mut hs_out = dev("Speakers (2- USB Audio Device)", true);
+        hs_mic.headset = true;
+        hs_out.headset = true;
+        list.inputs.insert(0, hs_mic.clone());
+        list.outputs.insert(0, hs_out.clone());
+        let plugged = wanted_devices(&s, &list).unwrap();
+        assert_eq!(plugged, (hs_mic.name, "Speakers (USB Audio Device)".into(), Some(hs_out.name)));
     }
 
     #[test]

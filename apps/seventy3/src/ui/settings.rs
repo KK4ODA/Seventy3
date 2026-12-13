@@ -477,7 +477,7 @@ fn audio_tab(ui: &mut Ui, st: &mut SettingsUi, s: &mut Settings, status: &AudioS
             ui.end_row();
         }
         ui.label("Speakers");
-        device_combo(ui, "audio_out", &mut a.output_device, "Automatic (system default)", &outputs);
+        device_combo(ui, "audio_out", &mut a.output_device, "Automatic (headset, else speakers)", &outputs);
         ui.end_row();
         ui.label("Volume");
         ui.add(egui::Slider::new(&mut a.volume, 0.0..=1.0).show_value(false));

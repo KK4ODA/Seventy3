@@ -4,6 +4,7 @@
 
 pub mod engine;
 pub mod pipeline;
+pub mod route;
 pub mod tx;
 
 pub use engine::{AudioEngine, AudioSettings, AudioStatus, DeviceInfo, DeviceList, NO_INPUT, RecordingSettings};
